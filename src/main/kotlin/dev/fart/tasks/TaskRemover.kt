@@ -1,0 +1,92 @@
+package dev.fart.tasks
+
+import dev.fart.git.StatusEntry
+import dev.fart.git.WorktreeOps
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * Safe removal (DESIGN §3.6). Hard rules: never `--force`, never `branch -D`, never delete a directory itself.
+ * Order: uncommitted-work check → teardown → `git worktree remove` → optional `git branch -d`.
+ * A failure at any step stops the rest.
+ */
+class TaskRemover(
+    private val repo: Path,
+    private val ops: WorktreeOps = WorktreeOps(),
+) {
+    sealed interface Check {
+        /** Remove is blocked; the dialog lists [files] and offers Commit WIP / Open in IDE / Cancel. */
+        data class Dirty(val files: List<StatusEntry>) : Check
+        /** Worktree is clean. [canDeleteBranch] only when fully merged into base. */
+        data class Clean(val canDeleteBranch: Boolean, val branchReason: String?) : Check
+        /** Main-checkout task: removing only ends the record (DESIGN §3.8). */
+        data object RecordOnly : Check
+        /** Worktree directory is already gone; only the record (and stale git metadata) remain. */
+        data object Missing : Check
+    }
+
+    sealed interface Result {
+        data object Removed : Result
+        data class TeardownFailed(val exitCode: Int?) : Result
+        data class GitRefused(val message: String, val files: List<StatusEntry>) : Result
+        /** Worktree removed, but `git branch -d` refused (message from git). */
+        data class BranchKept(val message: String) : Result
+    }
+
+    suspend fun check(task: TaskRecord): Check {
+        if (task.mainCheckout) return Check.RecordOnly
+        val wt = Path.of(task.worktreePath)
+        if (!Files.isDirectory(wt)) return Check.Missing
+        val status = ops.status(wt)
+        if (status.hasUncommittedWork) return Check.Dirty(status.entries)
+        if (task.branch.isBlank()) return Check.Clean(false, "Worktree has a detached HEAD")
+        if (task.baseBranch.isBlank()) return Check.Clean(false, "No base branch recorded")
+        val merged = ops.isMerged(repo, task.branch, task.baseBranch)
+        return Check.Clean(merged, if (merged) null else "Branch is not fully merged into ${task.baseBranch}")
+    }
+
+    suspend fun commitWip(task: TaskRecord) {
+        ops.commitWip(Path.of(task.worktreePath), "WIP (fart): ${task.name}")
+    }
+
+    /**
+     * Runs the removal. The caller must have obtained [Check.Clean] (or [Check.Missing]) first;
+     * this re-checks so a race with the agent or the user can't lose work.
+     *
+     * @param teardown runs the project teardown; returns null on success or the exit code on failure.
+     */
+    suspend fun remove(task: TaskRecord, deleteBranch: Boolean, teardown: (suspend () -> Int?)?): Result {
+        if (task.mainCheckout) return Result.Removed
+        val wt = Path.of(task.worktreePath)
+        if (Files.isDirectory(wt)) {
+            val status = ops.status(wt)
+            if (status.hasUncommittedWork) return Result.GitRefused("Worktree has uncommitted changes", status.entries)
+            if (teardown != null) {
+                val failure = teardown()
+                if (failure != null) return Result.TeardownFailed(failure.takeIf { it >= 0 })
+            }
+            val removed = ops.removeWorktree(repo, wt)
+            if (!removed.ok) {
+                val files = runCatching { ops.status(wt).entries }.getOrDefault(emptyList())
+                return Result.GitRefused(removed.stderr.trim().ifEmpty { removed.stdout.trim() }, files)
+            }
+        } else {
+            ops.prune(repo)
+        }
+        cleanupEmptyRoot(wt.parent)
+        if (deleteBranch && task.branch.isNotBlank()) {
+            val r = ops.deleteMergedBranch(repo, task.branch)
+            if (!r.ok) return Result.BranchKept(r.stderr.trim())
+        }
+        return Result.Removed
+    }
+
+    /** Removes `{repoName}.fart/` once it's empty (DESIGN §3.2 rule 6). Only ever deletes an empty directory. */
+    private fun cleanupEmptyRoot(root: Path?) {
+        if (root == null || !root.fileName.toString().endsWith(".fart")) return
+        runCatching {
+            Files.list(root).use { if (it.findAny().isPresent) return }
+            Files.delete(root)
+        }
+    }
+}

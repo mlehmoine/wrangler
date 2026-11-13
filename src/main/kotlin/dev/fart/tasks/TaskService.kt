@@ -1,0 +1,286 @@
+package dev.fart.tasks
+
+import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.components.PersistentStateComponent
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.State
+import com.intellij.openapi.components.Storage
+import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
+import dev.fart.git.BranchTemplate
+import dev.fart.git.GitCli
+import dev.fart.git.WorktreeInfo
+import dev.fart.git.WorktreeOps
+import dev.fart.git.WorktreePaths
+import dev.fart.setup.FartConfig
+import dev.fart.setup.ScriptCommand
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.UUID
+
+/** Immutable snapshot the UI observes (DESIGN §8: UI only observes). */
+data class FartModel(
+    val repoRoot: Path? = null,
+    val tasks: List<TaskRecord> = emptyList(),
+    val folders: List<FolderRecord> = emptyList(),
+    val git: Map<String, TaskGitInfo> = emptyMap(),
+    /** Worktrees of this repo not tracked by Fart (DESIGN §3.4); adoptable. */
+    val unmanaged: List<WorktreeInfo> = emptyList(),
+) {
+    fun task(id: String) = tasks.firstOrNull { it.id == id }
+    fun status(task: TaskRecord) = TaskStatus.of(task, git[task.id])
+    val mainCheckoutHolder get() = tasks.firstOrNull { it.mainCheckout && !it.archived }
+}
+
+data class CreateTaskRequest(
+    val naming: TaskNaming,
+    val branch: String,
+    /** False = "Use existing branch" (DESIGN §3.3) or main checkout on its current branch. */
+    val createBranch: Boolean,
+    val baseBranch: String,
+    /** Null for a main-checkout task. */
+    val worktreePath: Path?,
+    val folderId: String?,
+)
+
+@Service(Service.Level.PROJECT)
+@State(name = "Fart", storages = [Storage("fart.xml")])
+class TaskService(private val project: Project, val scope: CoroutineScope) : PersistentStateComponent<FartState> {
+    private var state = FartState()
+    private val _model = MutableStateFlow(FartModel())
+    val model: StateFlow<FartModel> = _model.asStateFlow()
+
+    val ops = WorktreeOps(GitCli())
+
+    override fun getState(): FartState = state
+    override fun loadState(loaded: FartState) {
+        state = loaded
+        publish()
+    }
+
+    // ---- Repository & config ------------------------------------------------------------
+
+    suspend fun repoRoot(): Path? {
+        _model.value.repoRoot?.let { return it }
+        val base = project.basePath?.let(Path::of) ?: return null
+        val r = GitCli().run(base, "rev-parse", "--show-toplevel")
+        val root = if (r.ok) Path.of(r.stdout.trim()) else null
+        _model.update { it.copy(repoRoot = root) }
+        return root
+    }
+
+    fun config(repo: Path): FartConfig = runCatching { FartConfig.load(repo) }.getOrElse {
+        LOG.warn("Ignoring invalid ${FartConfig.FILE_NAME}: ${it.message}")
+        FartConfig.EMPTY
+    }
+
+    fun settings(): FartState = state
+
+    /** Later wins: built-in default → `.fart.json` → personal setting (DESIGN §3.3). */
+    fun branchTemplate(config: FartConfig): String =
+        state.branchTemplateOverride?.takeIf { it.isNotBlank() } ?: config.branchTemplate ?: BranchTemplate.DEFAULT
+
+    suspend fun userName(repo: Path): String? = state.userTokenOverride?.takeIf { it.isNotBlank() } ?: ops.userName(repo)
+
+    suspend fun defaultBaseBranch(repo: Path, config: FartConfig): String =
+        state.baseBranchOverride?.takeIf { it.isNotBlank() } ?: config.baseBranch ?: ops.currentBranch(repo) ?: "HEAD"
+
+    fun setupCommand(config: FartConfig): ScriptCommand? =
+        state.setupScriptOverride?.takeIf { it.isNotBlank() }?.let { ScriptCommand(listOf(it)) } ?: config.setup
+
+    fun teardownCommand(config: FartConfig): ScriptCommand? =
+        state.teardownScriptOverride?.takeIf { it.isNotBlank() }?.let { ScriptCommand(listOf(it)) } ?: config.teardown
+
+    fun taskDir(taskId: String): Path =
+        Path.of(PathManager.getSystemPath(), "fart", WorktreePaths.shortHash(project.locationHash), taskId)
+
+    // ---- Task lifecycle ------------------------------------------------------------------
+
+    suspend fun createTask(req: CreateTaskRequest): TaskRecord {
+        val repo = requireNotNull(repoRoot()) { "Project is not a git repository" }
+        val isMain = req.worktreePath == null
+        if (isMain) check(_model.value.mainCheckoutHolder == null) { "Another task is using the main checkout" }
+
+        if (isMain) {
+            if (req.createBranch) GitCli().run(repo, "switch", "-c", req.branch).orThrow()
+        } else {
+            ops.fetchBaseIfRemote(repo, req.baseBranch)
+            if (!ops.hasCommits(repo))
+                throw IllegalStateException("This repository has no commits yet, so there is nothing to branch from. Make a first commit, then try again.")
+            val startPoint = if (req.createBranch) req.baseBranch else req.branch
+            if (!ops.resolvesToCommit(repo, startPoint))
+                throw IllegalStateException(
+                    if (req.createBranch) "Base branch “${req.baseBranch}” doesn't exist. Choose another base under Options."
+                    else "Branch “${req.branch}” doesn't exist."
+                )
+            Files.createDirectories(req.worktreePath.parent)
+            ops.addWorktree(repo, req.worktreePath, req.branch, req.baseBranch, req.createBranch)
+            LocalFileSystem.getInstance().refreshAndFindFileByNioFile(req.worktreePath.parent)
+        }
+
+        val task = TaskRecord().apply {
+            id = newTaskId()
+            name = req.naming.name
+            slug = req.naming.slug
+            ticketId = req.naming.ticket?.id
+            ticketUrl = req.naming.ticket?.url
+            worktreePath = (req.worktreePath ?: repo).toString()
+            branch = req.branch
+            baseBranch = req.baseBranch
+            folderId = req.folderId
+            mainCheckout = isMain
+            lastUpdated = System.currentTimeMillis()
+            lastRead = lastUpdated
+            taskNumber = if (isMain) 0 else TaskNumbers.next(state.tasks.filter { !it.mainCheckout }.map { it.taskNumber })
+            setup = if (isMain) SetupState.SKIPPED else SetupState.NONE
+        }
+        mutate {
+            state.tasks += task
+            state.lastFolderId = req.folderId
+        }
+        scope.launch { refreshGit() }
+        return task
+    }
+
+    fun updateTask(id: String, touch: Boolean = true, block: TaskRecord.() -> Unit) = mutate {
+        state.tasks.firstOrNull { it.id == id }?.let {
+            it.block()
+            if (touch) it.lastUpdated = System.currentTimeMillis()
+        }
+    }
+
+    fun rename(id: String, newName: String) = updateTask(id) { name = newName.trim() }
+
+    fun setArchived(id: String, archived: Boolean) = updateTask(id) {
+        this.archived = archived
+    }
+
+    fun forgetTask(id: String) = mutate { state.tasks.removeAll { it.id == id } }
+
+    /** Adopts a worktree created outside Fart (DESIGN §3.4). Never moves it. */
+    suspend fun adopt(wt: WorktreeInfo): TaskRecord {
+        val repo = requireNotNull(repoRoot())
+        val config = config(repo)
+        val dirName = Path.of(wt.path).fileName.toString()
+        val task = TaskRecord().apply {
+            id = newTaskId()
+            name = wt.branch ?: dirName
+            slug = Slug.of(dirName)
+            worktreePath = wt.path
+            branch = wt.branch.orEmpty()
+            baseBranch = defaultBaseBranch(repo, config)
+            adopted = true
+            lastUpdated = System.currentTimeMillis()
+            lastRead = lastUpdated
+            taskNumber = TaskNumbers.next(state.tasks.filter { !it.mainCheckout }.map { it.taskNumber })
+        }
+        mutate { state.tasks += task }
+        refreshGit()
+        return task
+    }
+
+    // ---- Folders (DESIGN §6.1) ----------------------------------------------------------
+
+    fun createFolder(name: String): FolderRecord {
+        val f = FolderRecord().apply { id = "f_" + UUID.randomUUID().toString().take(8); this.name = name.trim() }
+        mutate { state.folders.add(0, f) }   // new folders go at the top
+        return f
+    }
+
+    fun renameFolder(id: String, name: String) = mutate { state.folders.firstOrNull { it.id == id }?.name = name.trim() }
+
+    /** Never touches tasks: they move to ungrouped. */
+    fun deleteFolder(id: String) = mutate {
+        state.folders.removeAll { it.id == id }
+        state.tasks.filter { it.folderId == id }.forEach { it.folderId = null }
+        if (state.lastFolderId == id) state.lastFolderId = null
+    }
+
+    fun moveFolder(id: String, delta: Int) = mutate {
+        val i = state.folders.indexOfFirst { it.id == id }
+        val j = i + delta
+        if (i >= 0 && j in state.folders.indices) state.folders.add(j, state.folders.removeAt(i))
+    }
+
+    fun setFolderExpanded(id: String, expanded: Boolean) = mutate {
+        state.folders.firstOrNull { it.id == id }?.expanded = expanded
+    }
+
+    /** Filing doesn't count as an "update" for recency sort. */
+    fun moveTasksToFolder(taskIds: Collection<String>, folderId: String?) = mutate {
+        state.tasks.filter { it.id in taskIds }.forEach { it.folderId = folderId }
+    }
+
+    // ---- Reconciliation & git status (DESIGN §3.4, §3.5) --------------------------------
+
+    suspend fun refreshGit() {
+        val repo = repoRoot() ?: return
+        val worktrees = runCatching { ops.listWorktrees(repo) }.getOrElse {
+            LOG.warn("git worktree list failed", it); return
+        }
+        val byPath = worktrees.associateBy { normalize(it.path) }
+        val tasks = synchronized(this) { state.tasks.map { it.copy() } }
+        val gitInfo = mutableMapOf<String, TaskGitInfo>()
+        for (task in tasks.filter { !it.archived }) {
+            val warnings = mutableListOf<String>()
+            val wt = byPath[normalize(task.worktreePath)]
+            val dirExists = Files.isDirectory(Path.of(task.worktreePath))
+            if (!task.mainCheckout) {
+                when {
+                    !dirExists -> warnings += "Worktree directory is missing"
+                    wt == null -> warnings += "Not registered as a git worktree"
+                }
+                if (wt?.locked == true) warnings += "Worktree is locked" + (wt.lockedReason?.let { ": $it" } ?: "")
+                if (wt?.prunable == true) warnings += "Worktree is prunable"
+                if (wt != null && wt.branch != task.branch) {
+                    warnings += if (wt.branch == null) "HEAD is detached (expected ${task.branch})"
+                    else "Branch changed: ${task.branch} → ${wt.branch}"
+                }
+            } else {
+                val current = ops.currentBranch(repo)
+                if (current != task.branch) warnings += "Branch changed: ${task.branch} → ${current ?: "detached"}"
+            }
+            val status = if (dirExists) runCatching { ops.status(Path.of(task.worktreePath)) }.getOrNull() else null
+            val ab = if (dirExists && task.branch.isNotBlank() && task.baseBranch.isNotBlank())
+                ops.aheadBehind(repo, task.branch, task.baseBranch) else null
+            gitInfo[task.id] = TaskGitInfo(status, ab, warnings)
+        }
+        val tracked = tasks.map { normalize(it.worktreePath) }.toSet()
+        val repoNorm = normalize(repo.toString())
+        val unmanaged = worktrees.filter { !it.bare && normalize(it.path) !in tracked && normalize(it.path) != repoNorm }
+        _model.update { it.copy(git = gitInfo, unmanaged = unmanaged) }
+    }
+
+    // ---- Internals -----------------------------------------------------------------------
+
+    private fun mutate(block: () -> Unit) {
+        synchronized(this) { block() }
+        publish()
+    }
+
+    private fun publish() {
+        val snapshot = synchronized(this) {
+            state.tasks.map { it.copy() } to state.folders.map { f ->
+                FolderRecord().also { it.id = f.id; it.name = f.name; it.expanded = f.expanded }
+            }
+        }
+        _model.update { it.copy(tasks = snapshot.first, folders = snapshot.second) }
+    }
+
+    private fun normalize(p: String): String =
+        runCatching { Path.of(p).toRealPath().toString() }.getOrElse { Path.of(p).toAbsolutePath().normalize().toString() }
+
+    private fun newTaskId() = "t_" + UUID.randomUUID().toString().replace("-", "").take(6)
+
+    companion object {
+        private val LOG = logger<TaskService>()
+        fun getInstance(project: Project): TaskService = project.getService(TaskService::class.java)
+    }
+}

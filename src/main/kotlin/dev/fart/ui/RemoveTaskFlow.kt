@@ -1,0 +1,143 @@
+package dev.fart.ui
+
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.ui.Messages
+import com.intellij.platform.ide.progress.withBackgroundProgress
+import com.intellij.ui.dsl.builder.bindSelected
+import com.intellij.ui.dsl.builder.panel
+import dev.fart.actions.FartActions
+import dev.fart.git.StatusEntry
+import dev.fart.setup.SetupService
+import dev.fart.tasks.TaskRecord
+import dev.fart.tasks.TaskRemover
+import dev.fart.tasks.TaskService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.swing.JComponent
+
+/**
+ * Remove a task (DESIGN §3.6). There is deliberately no "discard and remove" path:
+ * dirty worktrees can only be committed as WIP, inspected, or left alone.
+ */
+class RemoveTaskFlow(private val project: Project, private val task: TaskRecord) {
+    private val service = TaskService.getInstance(project)
+
+    fun start() {
+        service.scope.launch { run() }
+    }
+
+    private suspend fun run() {
+        val repo = service.repoRoot() ?: return
+        val remover = TaskRemover(repo, service.ops)
+        // TODO(M2): block while an agent session is Working (rule 3).
+        var check = withBackgroundProgress(project, "Checking “${task.name}” for uncommitted work") { remover.check(task) }
+
+        val initial = check
+        if (initial is TaskRemover.Check.Dirty) {
+            when (ui { dirtyDialog(initial.files) }) {
+                0 -> {
+                    val committed = runCatching {
+                        withBackgroundProgress(project, "Committing WIP") { remover.commitWip(task) }
+                    }
+                    committed.exceptionOrNull()?.let { e ->
+                        ui { Messages.showErrorDialog(project, "Commit failed:\n${e.message}", "Remove Task") }
+                        return
+                    }
+                    check = withBackgroundProgress(project, "Checking worktree") { remover.check(task) }
+                    if (check is TaskRemover.Check.Dirty) {
+                        ui { Messages.showErrorDialog(project, "The worktree still has changes after committing (a hook may have modified files).", "Remove Task") }
+                        return
+                    }
+                }
+                1 -> { ui { FartActions.openInIde(project, task) }; return }
+                else -> return
+            }
+        }
+
+        val deleteBranch: Boolean = when (val c = check) {
+            is TaskRemover.Check.RecordOnly -> {
+                val ok = ui {
+                    Messages.showOkCancelDialog(project,
+                        "End task “${task.name}”? Fart touches no files and deletes no branch; the work stays in your checkout.",
+                        "Finish Task", "Finish", "Cancel", null) == Messages.OK
+                }
+                if (ok) service.forgetTask(task.id)
+                return
+            }
+            is TaskRemover.Check.Clean -> ui { ConfirmDialog(c).let { if (it.showAndGet()) it.deleteBranch else null } } ?: return
+            is TaskRemover.Check.Missing -> {
+                val ok = ui {
+                    Messages.showOkCancelDialog(project, "The worktree directory is gone. Remove the task record and prune git's worktree metadata?",
+                        "Remove Task", "Remove", "Cancel", null) == Messages.OK
+                }
+                if (!ok) return
+                false
+            }
+            is TaskRemover.Check.Dirty -> return
+        }
+
+        var runTeardown = true
+        while (true) {
+            val setup = SetupService.getInstance(project)
+            val result = withBackgroundProgress(project, "Removing “${task.name}”") {
+                remover.remove(task, deleteBranch, if (runTeardown) ({ setup.runTeardown(task) }) else null)
+            }
+            when (result) {
+                TaskRemover.Result.Removed -> { service.forgetTask(task.id); service.refreshGit(); return }
+                is TaskRemover.Result.BranchKept -> {
+                    service.forgetTask(task.id); service.refreshGit()
+                    ui { Messages.showWarningDialog(project, "Worktree removed, but the branch was kept:\n${result.message}", "Remove Task") }
+                    return
+                }
+                is TaskRemover.Result.TeardownFailed -> {
+                    val choice = ui {
+                        Messages.showDialog(project,
+                            "The project's teardown script failed" + (result.exitCode?.let { " (exit $it)" } ?: "") + ".\n" +
+                                "“Remove without teardown” doesn't touch your work; it only skips the project's cleanup.",
+                            "Teardown Failed", arrayOf("Retry Teardown", "Remove Without Teardown", "Cancel"), 0, Messages.getWarningIcon())
+                    }
+                    when (choice) { 0 -> {}; 1 -> runTeardown = false; else -> return }
+                }
+                is TaskRemover.Result.GitRefused -> {
+                    ui { Messages.showErrorDialog(project, "git refused to remove the worktree:\n${result.message}\n\n${fileList(result.files)}", "Remove Task") }
+                    return
+                }
+            }
+        }
+    }
+
+    private fun dirtyDialog(files: List<StatusEntry>): Int = Messages.showDialog(
+        project,
+        "“${task.name}” has uncommitted work, so it can't be removed:\n\n${fileList(files)}\n\n" +
+            "Commit WIP keeps everything on branch ${task.branch}.",
+        "Uncommitted Work",
+        arrayOf("Commit WIP and Remove", "Open in IDE", "Cancel"), 2, Messages.getWarningIcon(),
+    )
+
+    private fun fileList(files: List<StatusEntry>): String {
+        val shown = files.take(15).joinToString("\n") { "  ${if (it.untracked) "??" else "${it.index}${it.worktree}"} ${it.path}" }
+        return if (files.size > 15) "$shown\n  … and ${files.size - 15} more" else shown
+    }
+
+    private inner class ConfirmDialog(private val check: TaskRemover.Check.Clean) : DialogWrapper(project) {
+        var deleteBranch = false
+        init {
+            title = "Remove Task"
+            setOKButtonText("Remove")
+            init()
+        }
+        override fun createCenterPanel(): JComponent = panel {
+            row { label("Remove the worktree for “${task.name}”?") }
+            row { comment(task.worktreePath) }
+            row {
+                checkBox("Also delete branch ${task.branch}").bindSelected(::deleteBranch).enabled(check.canDeleteBranch)
+            }
+            check.branchReason?.let { row { comment(it) } }
+        }
+    }
+
+    private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
+}

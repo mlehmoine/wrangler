@@ -1,0 +1,118 @@
+package dev.fart
+
+import dev.fart.git.BranchCheck
+import dev.fart.git.GitCli
+import dev.fart.git.WorktreeOps
+import dev.fart.setup.ScriptCommand
+import dev.fart.setup.ScriptContext
+import dev.fart.setup.ScriptRunner
+import dev.fart.tasks.TaskRecord
+import dev.fart.tasks.TaskRemover
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+/** Runs against a real `git` in a temp directory. */
+class GitIntegrationTest {
+    private lateinit var tmp: Path
+    private lateinit var repo: Path
+    private val git = GitCli()
+    private val ops = WorktreeOps(git)
+
+    @Before fun setUp() = runBlocking {
+        tmp = Files.createTempDirectory("fart-test").toRealPath()
+        repo = tmp.resolve("myrepo").createDirectories()
+        git.run(repo, "init", "-q", "-b", "main").orThrow()
+        git.run(repo, "config", "user.name", "Jane Doe").orThrow()
+        git.run(repo, "config", "user.email", "jane@example.com").orThrow()
+        git.run(repo, "config", "commit.gpgsign", "false").orThrow()
+        repo.resolve("README.md").writeText("hi\n")
+        git.run(repo, "add", ".").orThrow()
+        git.run(repo, "commit", "-qm", "init").orThrow()
+        Unit
+    }
+
+    @After fun tearDown() { tmp.toFile().deleteRecursively() }
+
+    private fun task(path: Path, branch: String) = TaskRecord().apply {
+        id = "t_test"; name = "Test task"; worktreePath = path.toString(); this.branch = branch; baseBranch = "main"
+    }
+
+    @Test fun createAndSafelyRemove() = runBlocking {
+        assertEquals("Jane Doe", ops.userName(repo))
+        val wt = tmp.resolve("myrepo.fart/fix-x")
+        Files.createDirectories(wt.parent)
+        ops.addWorktree(repo, wt, "jane-doe/fix-x", "main", createBranch = true)
+        assertTrue(ops.listWorktrees(repo).any { it.branch == "jane-doe/fix-x" })
+        assertIs<BranchCheck.ExistsLocally>(ops.checkNewBranch(repo, "jane-doe/fix-x"))
+        assertIs<BranchCheck.PrefixCollision>(ops.checkNewBranch(repo, "jane-doe"))
+        assertIs<BranchCheck.Ok>(ops.checkNewBranch(repo, "jane-doe/other"))
+
+        // Dirty worktree: removal is blocked, and remove() refuses even if called directly.
+        wt.resolve("new.txt").writeText("work\n")
+        val remover = TaskRemover(repo, ops)
+        val t = task(wt, "jane-doe/fix-x")
+        assertIs<TaskRemover.Check.Dirty>(remover.check(t))
+        assertIs<TaskRemover.Result.GitRefused>(remover.remove(t, deleteBranch = true, teardown = null))
+        assertTrue(wt.resolve("new.txt").exists())
+
+        // Commit WIP → clean, but unmerged so the branch can't be deleted.
+        remover.commitWip(t)
+        val clean = assertIs<TaskRemover.Check.Clean>(remover.check(t))
+        assertEquals(false, clean.canDeleteBranch)
+
+        // Teardown failure stops removal.
+        assertIs<TaskRemover.Result.TeardownFailed>(remover.remove(t, deleteBranch = false) { 3 })
+        assertTrue(wt.exists())
+
+        assertIs<TaskRemover.Result.Removed>(remover.remove(t, deleteBranch = false) { null })
+        assertTrue(!wt.exists())
+        assertTrue(!wt.parent.exists(), "empty .fart root should be cleaned up")
+        assertTrue("jane-doe/fix-x" in ops.localBranches(repo), "unmerged branch is kept")
+    }
+
+    @Test fun detectsRepoWithoutCommits() = runBlocking {
+        val empty = tmp.resolve("empty").createDirectories()
+        git.run(empty, "init", "-q", "-b", "master").orThrow()
+        assertEquals(false, ops.hasCommits(empty))
+        assertEquals(false, ops.resolvesToCommit(empty, "master"))
+        assertEquals(true, ops.hasCommits(repo))
+        assertEquals(true, ops.resolvesToCommit(repo, "main"))
+        assertEquals(false, ops.resolvesToCommit(repo, "nope"))
+    }
+
+    @Test fun mergedBranchCanBeDeleted() = runBlocking {
+        val wt = tmp.resolve("myrepo.fart/merged")
+        Files.createDirectories(wt.parent)
+        ops.addWorktree(repo, wt, "merged", "main", createBranch = true)
+        val remover = TaskRemover(repo, ops)
+        val t = task(wt, "merged")
+        assertEquals(true, assertIs<TaskRemover.Check.Clean>(remover.check(t)).canDeleteBranch)
+        assertIs<TaskRemover.Result.Removed>(remover.remove(t, deleteBranch = true, teardown = null))
+        assertTrue("merged" !in ops.localBranches(repo))
+    }
+
+    @Test fun scriptRunnerPassesContextAndReadsOutput() = runBlocking {
+        val script = repo.resolve("setup.sh")
+        script.writeText("#!/bin/sh\necho \"event=\$FART_EVENT n=\$FART_TASK_NUMBER\"\necho \"PORT=300\$FART_TASK_NUMBER\" >> \"\$FART_OUTPUT\"\nexit 0\n")
+        script.toFile().setExecutable(true)
+        val lines = mutableListOf<String>()
+        val ctx = ScriptContext(
+            ScriptContext.Event.SETUP, "t_1", "Name", "slug", 2, "b", "main",
+            repo.toString(), repo.toString(), null, null, tmp.resolve("out/setup.out").toString(),
+        )
+        val r = ScriptRunner(repo).run(ScriptCommand(listOf("./setup.sh")), ctx) { lines += it }
+        assertTrue(r.success)
+        assertEquals(listOf("event=setup n=2"), lines)
+        assertEquals(mapOf("PORT" to "3002"), r.info)
+    }
+}

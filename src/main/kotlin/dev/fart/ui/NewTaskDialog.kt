@@ -1,0 +1,297 @@
+package dev.fart.ui
+
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.ComboBox
+import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.ValidationInfo
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.platform.ide.progress.withBackgroundProgress
+import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
+import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBRadioButton
+import com.intellij.ui.components.JBTextField
+import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.panel
+import com.intellij.util.ui.UIUtil
+import dev.fart.git.BranchCheck
+import dev.fart.git.BranchTemplate
+import dev.fart.git.WorktreePaths
+import dev.fart.setup.FartConfig
+import dev.fart.setup.SetupService
+import dev.fart.tasks.CreateTaskRequest
+import dev.fart.tasks.FolderRecord
+import dev.fart.tasks.TaskNaming
+import dev.fart.tasks.TaskRecord
+import dev.fart.tasks.TaskService
+import dev.fart.tickets.TicketResolver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.nio.file.Path
+import java.awt.FlowLayout
+import javax.swing.Box
+import javax.swing.ButtonGroup
+import javax.swing.JPanel
+import javax.swing.JComponent
+import javax.swing.event.DocumentEvent
+
+/** Everything the dialog needs, loaded off the EDT before it opens so live checks are instant. */
+internal class NewTaskContext(
+    val repo: Path,
+    val config: FartConfig,
+    val template: String,
+    val userName: String?,
+    val defaultBase: String,
+    val currentBranch: String?,
+    val localBranches: List<String>,
+    val remoteBranches: List<String>,
+    val mainDirty: Boolean,
+    /** False for a repo with no commits yet: worktrees need a commit to branch from. */
+    val hasCommits: Boolean,
+    val mainHolder: TaskRecord?,
+    val worktreeRoot: Path,
+    val usedFallbackRoot: Boolean,
+    val takenPaths: Set<Path>,
+    val folders: List<FolderRecord>,
+)
+
+class NewTaskDialog internal constructor(
+    private val project: Project,
+    internal val ctx: NewTaskContext,
+    initialFolderId: String?,
+) : DialogWrapper(project) {
+
+    internal val taskField = JBTextField().apply { emptyText.text = "Task name, or a Linear issue URL" }
+    private val nameField = JBTextField()
+    internal val branchField = JBTextField()
+    internal val worktreeField = JBTextField()
+    private val branchNote = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+    internal val useExisting = JBCheckBox("Use existing branch")
+    private val inWorktree = JBRadioButton("New worktree", true)
+    internal val inMain = JBRadioButton("Main checkout")
+    private val mainNote = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+    private val mainNewBranch = JBCheckBox("Create and check out a new branch")
+    private val baseCombo = ComboBox((listOf(ctx.defaultBase) + ctx.localBranches + ctx.remoteBranches).distinct().toTypedArray()).apply { isEditable = true }
+    private val folderCombo = ComboBox(arrayOf<FolderRecord?>(null) + ctx.folders)
+
+    private var nameEdited = false
+    private var branchEdited = false
+    private var worktreeEdited = false
+    private var updating = false
+    private var naming = TaskNaming.derive("", null)
+
+    init {
+        title = "New Fart Task"
+        setOKButtonText("Create Task")
+        ButtonGroup().apply { add(inWorktree); add(inMain) }
+        folderCombo.renderer = textListCellRenderer { it?.name ?: "(none)" }
+        folderCombo.selectedItem = ctx.folders.firstOrNull { it.id == initialFolderId }
+
+        if (ctx.mainHolder != null) {
+            inMain.isEnabled = false
+            mainNote.text = "In use by “${ctx.mainHolder.name}”"
+        } else {
+            mainNote.text = "Branch: ${ctx.currentBranch ?: "(detached)"} (current)"
+        }
+        if (!ctx.hasCommits) {
+            inWorktree.isEnabled = false
+            inWorktree.toolTipText = "This repository has no commits yet, so there is nothing to branch from."
+            if (inMain.isEnabled) inMain.isSelected = true
+            mainNewBranch.isEnabled = false
+        }
+        if (ctx.mainDirty) {
+            mainNewBranch.isEnabled = false
+            mainNewBranch.toolTipText = "The main checkout has uncommitted changes; Fart never carries changes across a checkout."
+        }
+
+        taskField.document.addDocumentListener(onChange { recompute() })
+        nameField.document.addDocumentListener(onChange { if (!updating) nameEdited = true })
+        branchField.document.addDocumentListener(onChange { if (!updating) branchEdited = true; checkBranch() })
+        worktreeField.document.addDocumentListener(onChange { if (!updating) worktreeEdited = true })
+        listOf(inWorktree, inMain, mainNewBranch, useExisting).forEach { it.addActionListener { updateEnablement(); checkBranch() } }
+        init()
+        recompute()
+    }
+
+    override fun getPreferredFocusedComponent(): JComponent = taskField
+
+    override fun createCenterPanel(): JComponent = panel {
+        row("Task:") { cell(taskField).align(AlignX.FILL) }
+        separator()
+        row("Name:") { cell(nameField).align(AlignX.FILL) }
+        // Radios go in a plain panel: the DSL rejects bare radio cells outside buttonsGroup{}, and we manage the ButtonGroup ourselves.
+        row("Run in:") {
+            cell(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(inWorktree); add(Box.createHorizontalStrut(12)); add(inMain) })
+            cell(mainNote)
+        }
+        if (!ctx.hasCommits) row("") { comment("This repository has no commits yet, so only Main checkout is available until you make a first commit.") }
+        row("") { cell(mainNewBranch) }
+        row("Branch:") { cell(branchField).align(AlignX.FILL) }
+        row("") { cell(branchNote); cell(useExisting) }
+        row("Worktree:") { cell(worktreeField).align(AlignX.FILL) }
+        collapsibleGroup("Options") {
+            row("Base branch:") { cell(baseCombo).align(AlignX.FILL) }
+            row("Folder:") { cell(folderCombo) }
+            if (ctx.usedFallbackRoot) row { comment("The repository's parent directory isn't writable, so worktrees go under ~/.fart/worktrees.") }
+        }
+    }
+
+    // ---- Live derivation ----------------------------------------------------------------
+
+    private fun recompute() {
+        val input = taskField.text
+        naming = TaskNaming.derive(input, TicketResolver.resolveAny(input))
+        updating = true
+        try {
+            if (!nameEdited) nameField.text = naming.name
+            if (!branchEdited) branchField.text = derivedBranch()
+            if (!worktreeEdited) worktreeField.text = WorktreePaths.uniqueDir(ctx.worktreeRoot, naming.slug, ctx.takenPaths).toString()
+        } finally {
+            updating = false
+        }
+        updateEnablement()
+        checkBranch()
+    }
+
+    private fun derivedBranch() = if (naming.slug.isEmpty()) "" else BranchTemplate.render(ctx.template, naming, ctx.userName)
+
+    private fun isMain() = inMain.isSelected
+
+    private fun updateEnablement() {
+        val main = isMain()
+        mainNewBranch.isVisible = main
+        worktreeField.isEnabled = !main
+        baseCombo.isEnabled = !main
+        branchField.isEnabled = !main || mainNewBranch.isSelected
+        if (main && !mainNewBranch.isSelected) {
+            updating = true; branchField.text = ctx.currentBranch.orEmpty(); updating = false
+        } else if (main || branchField.text == ctx.currentBranch && !branchEdited) {
+            updating = true; branchField.text = derivedBranch(); updating = false
+        }
+    }
+
+    private fun branchCheck(): BranchCheck? {
+        if (isMain() && !mainNewBranch.isSelected) return null
+        val b = branchField.text.trim()
+        if (b.isEmpty()) return null
+        return BranchCheck.of(b, ctx.localBranches, ctx.remoteBranches)
+    }
+
+    private fun checkBranch() {
+        val check = branchCheck()
+        val allowExisting = !isMain() && (check is BranchCheck.ExistsLocally || check is BranchCheck.ExistsOnRemote)
+        useExisting.isVisible = allowExisting
+        if (!allowExisting) useExisting.isSelected = false
+        branchNote.text = when (check) {
+            null, BranchCheck.Ok -> ""
+            is BranchCheck.Invalid -> check.reason
+            is BranchCheck.ExistsLocally -> "Branch exists. Use it, or try ${suffixed()}."
+            is BranchCheck.ExistsOnRemote -> "Exists on remote as ${check.remoteRef}. Use it, or try ${suffixed()}."
+            is BranchCheck.PrefixCollision ->
+                "git can't create this: branch “${check.existing}” exists, and a name can't be both a branch and a folder."
+        }
+        if (ctx.userName == null && ctx.template.contains("{user}") && branchNote.text.isEmpty())
+            branchNote.text = "No git user.name set, so {user} was left out. Set it, or set an override in settings."
+    }
+
+    private fun suffixed() = BranchCheck.suffixed(branchField.text.trim(), ctx.localBranches, ctx.remoteBranches)
+
+    public override fun doValidate(): ValidationInfo? {
+        if (nameField.text.isBlank()) return ValidationInfo("Enter a task name", taskField)
+        val check = branchCheck()
+        if (isMain() && !mainNewBranch.isSelected && ctx.currentBranch == null)
+            return ValidationInfo("The main checkout has a detached HEAD", inMain)
+        if (!isMain() && !ctx.hasCommits)
+            return ValidationInfo("This repository has no commits yet. Make a first commit so worktrees have something to branch from.", inWorktree)
+        if (isMain() && ctx.mainHolder != null) return ValidationInfo("Main checkout is in use by “${ctx.mainHolder.name}”", inMain)
+        when (check) {
+            is BranchCheck.Invalid -> return ValidationInfo(check.reason, branchField)
+            is BranchCheck.PrefixCollision -> return ValidationInfo("Branch “${check.existing}” blocks this name", branchField)
+            is BranchCheck.ExistsLocally, is BranchCheck.ExistsOnRemote ->
+                if (!useExisting.isSelected) return ValidationInfo("Branch already exists: tick “Use existing branch” or rename it", branchField)
+            else -> {}
+        }
+        if (!isMain() && worktreeField.text.isBlank()) return ValidationInfo("Choose a worktree directory", worktreeField)
+        if (!isMain() && java.nio.file.Files.exists(Path.of(worktreeField.text.trim())))
+            return ValidationInfo("That directory already exists", worktreeField)
+        return null
+    }
+
+    fun request(): CreateTaskRequest {
+        val main = isMain()
+        val existing = useExisting.isSelected
+        val branch = branchField.text.trim()
+        return CreateTaskRequest(
+            naming = naming.copy(name = nameField.text.trim()),
+            branch = branch,
+            createBranch = if (main) mainNewBranch.isSelected else !existing,
+            baseBranch = if (main) (ctx.currentBranch ?: "HEAD") else (baseCombo.editor.item as? String ?: ctx.defaultBase).trim(),
+            worktreePath = if (main) null else Path.of(worktreeField.text.trim()),
+            folderId = (folderCombo.selectedItem as? FolderRecord)?.id,
+        )
+    }
+
+    private fun onChange(f: () -> Unit) = object : DocumentAdapter() {
+        override fun textChanged(e: DocumentEvent) = f()
+    }
+
+    companion object {
+        fun show(project: Project, folderId: String?) {
+            val service = TaskService.getInstance(project)
+            val ctx = runWithModalProgressBlocking(project, "Preparing new task") {
+                val repo = service.repoRoot() ?: return@runWithModalProgressBlocking null
+                val config = service.config(repo)
+                val (root, fallback) = WorktreePaths.chooseRoot(repo)
+                val model = service.model.value
+                NewTaskContext(
+                    repo = repo,
+                    config = config,
+                    template = service.branchTemplate(config),
+                    userName = service.userName(repo),
+                    defaultBase = service.defaultBaseBranch(repo, config),
+                    currentBranch = service.ops.currentBranch(repo),
+                    localBranches = service.ops.localBranches(repo),
+                    remoteBranches = service.ops.remoteBranches(repo),
+                    mainDirty = service.ops.status(repo).hasUncommittedWork,
+                    hasCommits = service.ops.hasCommits(repo),
+                    mainHolder = model.mainCheckoutHolder,
+                    worktreeRoot = root,
+                    usedFallbackRoot = fallback,
+                    takenPaths = model.tasks.map { Path.of(it.worktreePath).normalize() }.toSet(),
+                    folders = model.folders,
+                )
+            }
+            if (ctx == null) {
+                Messages.showErrorDialog(project, "Fart needs the project to be inside a git repository.", "New Task")
+                return
+            }
+            val dialog = NewTaskDialog(project, ctx, folderId ?: service.settings().lastFolderId)
+            if (!dialog.showAndGet()) return
+            val req = dialog.request()
+            service.scope.launch {
+                val task = try {
+                    withBackgroundProgress(project, "Creating task “${req.naming.name}”") { service.createTask(req) }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.EDT) {
+                        Messages.showErrorDialog(project, e.message ?: e.toString(), "Couldn't Create Task")
+                    }
+                    return@launch
+                }
+                if (ctx.usedFallbackRoot) {
+                    NotificationGroupManager.getInstance().getNotificationGroup("Fart").createNotification(
+                        "Worktrees for this repository are stored under ${ctx.worktreeRoot} because its parent directory isn't writable.",
+                        NotificationType.INFORMATION,
+                    ).notify(project)
+                }
+                SetupService.getInstance(project).runSetup(task)
+                // TODO(M2): open the task's chat tab and start the agent once setup succeeds.
+            }
+        }
+    }
+}

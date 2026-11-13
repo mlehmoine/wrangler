@@ -1,0 +1,239 @@
+package dev.fart.ui
+
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.DataSink
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.UiDataProvider
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.SimpleToolWindowPanel
+import com.intellij.ui.ColoredTreeCellRenderer
+import com.intellij.ui.PopupHandler
+import com.intellij.ui.ScrollPaneFactory
+import com.intellij.ui.SimpleTextAttributes
+import com.intellij.ui.TreeSpeedSearch
+import com.intellij.ui.treeStructure.Tree
+import com.intellij.util.ui.tree.TreeUtil
+import dev.fart.actions.FartActions
+import dev.fart.tasks.FartModel
+import dev.fart.tasks.TaskService
+import dev.fart.tasks.TaskStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.StringSelection
+import java.awt.datatransfer.Transferable
+import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
+import javax.swing.DropMode
+import javax.swing.JComponent
+import javax.swing.JTree
+import javax.swing.KeyStroke
+import javax.swing.TransferHandler
+import javax.swing.event.TreeExpansionEvent
+import javax.swing.event.TreeExpansionListener
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeModel
+import javax.swing.tree.TreePath
+import javax.swing.tree.TreeSelectionModel
+
+/** The Fart tool window: folders and tasks (DESIGN §6.1). Swing, so it gets speed search, DataContext and popups natively. */
+class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleToolWindowPanel(true, true), UiDataProvider {
+    private val service = TaskService.getInstance(project)
+    private val view = FartViewState.getInstance(project)
+    private val root = DefaultMutableTreeNode()
+    private val treeModel = DefaultTreeModel(root)
+    private var fartModel = FartModel()
+    private var rebuilding = false
+
+    private val tree = object : Tree(treeModel) {
+        override fun getToolTipText(event: MouseEvent): String? {
+            val path = getPathForLocation(event.x, event.y) ?: return null
+            return when (val item = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
+                is TreeItem.Task -> TaskTooltip.html(item.task, fartModel)
+                is TreeItem.UnmanagedWorktree -> "${item.worktree.path}<br>Created outside Fart — right-click to adopt"
+                else -> null
+            }
+        }
+    }
+
+    init {
+        tree.isRootVisible = false
+        tree.showsRootHandles = true
+        tree.selectionModel.selectionMode = TreeSelectionModel.DISCONTIGUOUS_TREE_SELECTION
+        tree.cellRenderer = Renderer()
+        javax.swing.ToolTipManager.sharedInstance().registerComponent(tree)
+        TreeSpeedSearch.installOn(tree, false) { path ->
+            when (val o = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
+                is TreeItem.Task -> o.task.name
+                is TreeItem.Folder -> o.folder.name
+                is TreeItem.UnmanagedWorktree -> o.worktree.path
+                else -> ""
+            }
+        }
+        PopupHandler.installPopupMenu(tree, "Fart.TaskPopup", "FartToolWindowPopup")
+        installDoubleClick()
+        installDragAndDrop()
+        tree.addTreeExpansionListener(object : TreeExpansionListener {
+            override fun treeExpanded(e: TreeExpansionEvent) = onExpansion(e, true)
+            override fun treeCollapsed(e: TreeExpansionEvent) = onExpansion(e, false)
+        })
+
+        val toolbarGroup = ActionManager.getInstance().getAction("Fart.ToolWindow.Toolbar") as DefaultActionGroup
+        val toolbar = ActionManager.getInstance().createActionToolbar(ActionPlaces.TOOLWINDOW_TOOLBAR_BAR, toolbarGroup, true)
+        toolbar.targetComponent = this
+        setToolbar(toolbar.component)
+        setContent(ScrollPaneFactory.createScrollPane(tree, true))
+
+        val uiScope = service.scope.childScope()
+        uiScope.launch(Dispatchers.EDT) {
+            service.model.combine(view.filter) { m, f -> m to f }.collect { (m, f) -> rebuild(m, f) }
+        }
+        com.intellij.openapi.util.Disposer.register(parent) { uiScope.cancel() }
+    }
+
+    private fun kotlinx.coroutines.CoroutineScope.childScope() =
+        kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.SupervisorJob(coroutineContext[kotlinx.coroutines.Job]))
+
+    // ---- Data for actions ---------------------------------------------------------------
+
+    override fun uiDataSnapshot(sink: DataSink) {
+        val items = tree.selectionPaths.orEmpty().mapNotNull { (it.lastPathComponent as? DefaultMutableTreeNode)?.userObject }
+        sink[FartDataKeys.TASKS] = items.filterIsInstance<TreeItem.Task>().map { it.task }
+        items.filterIsInstance<TreeItem.Folder>().singleOrNull()?.let { sink[FartDataKeys.FOLDER] = it.folder }
+        items.filterIsInstance<TreeItem.UnmanagedWorktree>().singleOrNull()?.let { sink[FartDataKeys.UNMANAGED] = it.worktree }
+    }
+
+    // ---- Rebuild preserving selection ---------------------------------------------------
+
+    private fun rebuild(m: FartModel, filter: TaskFilter) {
+        fartModel = m
+        val selected = tree.selectionPaths.orEmpty().mapNotNull { key((it.lastPathComponent as? DefaultMutableTreeNode)?.userObject) }.toSet()
+        rebuilding = true
+        try {
+            root.removeAllChildren()
+            for (item in TaskTreeModel.build(m, filter)) {
+                val node = DefaultMutableTreeNode(item)
+                when (item) {
+                    is TreeItem.Folder -> item.tasks.forEach { node.add(DefaultMutableTreeNode(TreeItem.Task(it))) }
+                    is TreeItem.Unmanaged -> item.worktrees.forEach { node.add(DefaultMutableTreeNode(TreeItem.UnmanagedWorktree(it))) }
+                    else -> {}
+                }
+                root.add(node)
+            }
+            treeModel.reload()
+            for (i in 0 until root.childCount) {
+                val node = root.getChildAt(i) as DefaultMutableTreeNode
+                val expand = when (val o = node.userObject) {
+                    is TreeItem.Folder -> o.folder.expanded
+                    is TreeItem.Unmanaged -> true
+                    else -> false
+                }
+                if (expand) tree.expandPath(TreePath(node.path))
+            }
+            val paths = TreeUtil.treeNodeTraverser(root).filter(DefaultMutableTreeNode::class.java)
+                .filter { key(it.userObject) in selected }.map { TreePath(it.path) }.toList()
+            if (paths.isNotEmpty()) tree.selectionPaths = paths.toTypedArray()
+        } finally {
+            rebuilding = false
+        }
+    }
+
+    private fun key(o: Any?): String? = when (o) {
+        is TreeItem.Task -> "t:" + o.task.id
+        is TreeItem.Folder -> "f:" + o.folder.id
+        is TreeItem.UnmanagedWorktree -> "w:" + o.worktree.path
+        else -> null
+    }
+
+    private fun onExpansion(e: TreeExpansionEvent, expanded: Boolean) {
+        if (rebuilding) return
+        val o = (e.path.lastPathComponent as? DefaultMutableTreeNode)?.userObject
+        if (o is TreeItem.Folder) service.setFolderExpanded(o.folder.id, expanded)
+    }
+
+    // ---- Interaction --------------------------------------------------------------------
+
+    private fun installDoubleClick() {
+        // TODO(M2): open the task's chat tab. Until chats exist, double-click/Enter opens the worktree.
+        object : com.intellij.ui.DoubleClickListener() {
+            override fun onDoubleClick(event: MouseEvent): Boolean = openSelected()
+        }.installOn(tree)
+        tree.registerKeyboardAction({ openSelected() }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
+    }
+
+    private fun openSelected(): Boolean {
+        val task = (tree.selectionPath?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? TreeItem.Task ?: return false
+        FartActions.openInIde(project, task.task)
+        return true
+    }
+
+    /** Drag tasks onto a folder to file them; onto empty space / an ungrouped task to ungroup. */
+    private fun installDragAndDrop() {
+        tree.dragEnabled = true
+        tree.dropMode = DropMode.ON
+        tree.transferHandler = object : TransferHandler() {
+            override fun getSourceActions(c: JComponent) = MOVE
+            override fun createTransferable(c: JComponent): Transferable? {
+                val ids = tree.selectionPaths.orEmpty().mapNotNull {
+                    ((it.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? TreeItem.Task)?.task?.id
+                }
+                return if (ids.isEmpty()) null else StringSelection(TASK_PREFIX + ids.joinToString(","))
+            }
+            override fun canImport(support: TransferSupport) = support.isDrop && support.isDataFlavorSupported(DataFlavor.stringFlavor)
+            override fun importData(support: TransferSupport): Boolean {
+                val text = runCatching { support.transferable.getTransferData(DataFlavor.stringFlavor) as String }.getOrNull() ?: return false
+                if (!text.startsWith(TASK_PREFIX)) return false
+                val ids = text.removePrefix(TASK_PREFIX).split(',')
+                val target = (support.dropLocation as? JTree.DropLocation)?.path?.lastPathComponent as? DefaultMutableTreeNode
+                val folderId = when (val o = target?.userObject) {
+                    is TreeItem.Folder -> o.folder.id
+                    is TreeItem.Task -> o.task.folderId
+                    else -> null
+                }
+                service.moveTasksToFolder(ids, folderId)
+                return true
+            }
+        }
+    }
+
+    private inner class Renderer : ColoredTreeCellRenderer() {
+        override fun customizeCellRenderer(tree: JTree, value: Any?, selected: Boolean, expanded: Boolean, leaf: Boolean, row: Int, hasFocus: Boolean) {
+            when (val o = (value as? DefaultMutableTreeNode)?.userObject) {
+                is TreeItem.Folder -> {
+                    icon = com.intellij.icons.AllIcons.Nodes.Folder
+                    append(o.folder.name)
+                    if (!expanded && o.tasks.isNotEmpty()) {
+                        TaskStatus.mostUrgent(o.tasks.map { fartModel.status(it) })?.let { append("  "); append(it.label, SimpleTextAttributes.GRAYED_ATTRIBUTES) }
+                        append(" (${o.tasks.size})", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    }
+                }
+                is TreeItem.Task -> {
+                    val t = o.task
+                    icon = FartIcons.status(fartModel.status(t))
+                    append(t.name)
+                    if (t.mainCheckout) append("  main", SimpleTextAttributes.GRAYED_BOLD_ATTRIBUTES)
+                    append("  " + TaskTreeModel.ago(t.lastUpdated), SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                }
+                is TreeItem.Unmanaged -> {
+                    icon = com.intellij.icons.AllIcons.Vcs.Branch
+                    append("Unmanaged worktrees", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                }
+                is TreeItem.UnmanagedWorktree -> {
+                    icon = com.intellij.icons.AllIcons.Nodes.Folder
+                    append(o.worktree.branch ?: "(detached)")
+                    append("  " + o.worktree.path, SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                }
+                else -> {}
+            }
+        }
+    }
+
+    private companion object {
+        const val TASK_PREFIX = "fart-tasks:"
+    }
+}

@@ -1,0 +1,209 @@
+package dev.fart.actions
+
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.ToggleAction
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.vfs.LocalFileSystem
+import dev.fart.setup.ScriptContext
+import dev.fart.setup.SetupService
+import dev.fart.tasks.SetupState
+import dev.fart.tasks.TaskRecord
+import dev.fart.tasks.TaskService
+import dev.fart.ui.FartDataKeys
+import dev.fart.ui.FartViewState
+import dev.fart.ui.NewTaskDialog
+import dev.fart.ui.RemoveTaskFlow
+import dev.fart.ui.TaskFilter
+import kotlinx.coroutines.launch
+import java.nio.file.Files
+
+/** Base for actions on the selected task(s). */
+abstract class TaskAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    protected fun tasks(e: AnActionEvent): List<TaskRecord> = e.getData(FartDataKeys.TASKS).orEmpty()
+    protected fun single(e: AnActionEvent): TaskRecord? = tasks(e).singleOrNull()
+    protected open fun enabled(e: AnActionEvent): Boolean = single(e) != null
+    override fun update(e: AnActionEvent) {
+        e.presentation.isEnabledAndVisible = e.project != null && enabled(e)
+    }
+}
+
+class NewTaskAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun actionPerformed(e: AnActionEvent) {
+        NewTaskDialog.show(e.project ?: return, e.getData(FartDataKeys.FOLDER)?.id)
+    }
+}
+
+class NewTaskInFolderAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = e.getData(FartDataKeys.FOLDER) != null }
+    override fun actionPerformed(e: AnActionEvent) {
+        NewTaskDialog.show(e.project ?: return, e.getData(FartDataKeys.FOLDER)?.id)
+    }
+}
+
+class OpenInIdeAction : TaskAction() {
+    override fun enabled(e: AnActionEvent) = single(e)?.mainCheckout == false
+    override fun actionPerformed(e: AnActionEvent) = FartActions.openInIde(e.project!!, single(e)!!)
+}
+
+class OpenTerminalAction : TaskAction() {
+    override fun actionPerformed(e: AnActionEvent) = FartActions.openTerminal(e.project!!, single(e)!!)
+}
+
+class RenameTaskAction : TaskAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        val t = single(e)!!
+        val name = Messages.showInputDialog(e.project, "Task name (the branch and directory are not renamed):", "Rename Task", null, t.name, null)
+        if (!name.isNullOrBlank()) TaskService.getInstance(e.project!!).rename(t.id, name)
+    }
+}
+
+class MoveToFolderAction : TaskAction() {
+    override fun enabled(e: AnActionEvent) = tasks(e).isNotEmpty()
+    override fun actionPerformed(e: AnActionEvent) {
+        val service = TaskService.getInstance(e.project!!)
+        val ids = tasks(e).map { it.id }
+        val group = DefaultActionGroup()
+        group.add(DumbAwareAction.create("(No folder)") { service.moveTasksToFolder(ids, null) })
+        service.model.value.folders.forEach { f -> group.add(DumbAwareAction.create(f.name) { service.moveTasksToFolder(ids, f.id) }) }
+        JBPopupFactory.getInstance()
+            .createActionGroupPopup("Move to Folder", group, e.dataContext, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+            .showInBestPositionFor(e.dataContext)
+    }
+}
+
+class RetrySetupAction : TaskAction() {
+    override fun enabled(e: AnActionEvent) = single(e)?.let { !it.mainCheckout && it.setup != SetupState.RUNNING } == true
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project!!
+        val t = single(e)!!
+        TaskService.getInstance(project).scope.launch { SetupService.getInstance(project).runSetup(t) }
+    }
+}
+
+class ShowSetupLogAction : TaskAction() {
+    override fun enabled(e: AnActionEvent) = single(e)?.let { t ->
+        Files.exists(SetupService.getInstance(e.project!!).logFile(t, ScriptContext.Event.SETUP))
+    } == true
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project!!
+        val log = SetupService.getInstance(project).logFile(single(e)!!, ScriptContext.Event.SETUP)
+        LocalFileSystem.getInstance().refreshAndFindFileByNioFile(log)?.let { FileEditorManager.getInstance(project).openFile(it, true) }
+    }
+}
+
+class ArchiveTaskAction : TaskAction() {
+    override fun enabled(e: AnActionEvent) = tasks(e).isNotEmpty()
+    override fun update(e: AnActionEvent) {
+        super.update(e)
+        e.presentation.text = if (tasks(e).all { it.archived }) "Unarchive" else "Archive"
+    }
+    // TODO(M2): stop running agents first; refuse while an agent is Working (DESIGN §3.8).
+    override fun actionPerformed(e: AnActionEvent) {
+        val service = TaskService.getInstance(e.project!!)
+        val unarchive = tasks(e).all { it.archived }
+        if (unarchive) {
+            val holder = service.model.value.mainCheckoutHolder
+            for (t in tasks(e)) {
+                if (t.mainCheckout && holder != null && holder.id != t.id) {
+                    Messages.showWarningDialog(e.project, "“${holder.name}” is using the main checkout.", "Unarchive")
+                    continue
+                }
+                service.setArchived(t.id, false)
+            }
+        } else {
+            tasks(e).forEach { service.setArchived(it.id, true) }
+        }
+    }
+}
+
+class RemoveTaskAction : TaskAction() {
+    override fun actionPerformed(e: AnActionEvent) = RemoveTaskFlow(e.project!!, single(e)!!).start()
+}
+
+class AdoptWorktreeAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = e.getData(FartDataKeys.UNMANAGED) != null }
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val wt = e.getData(FartDataKeys.UNMANAGED) ?: return
+        // DESIGN §3.7: adopted worktrees never ran setup; offering "Run setup now" is a TODO.
+        TaskService.getInstance(project).scope.launch { TaskService.getInstance(project).adopt(wt) }
+    }
+}
+
+class RefreshAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun actionPerformed(e: AnActionEvent) {
+        val s = TaskService.getInstance(e.project ?: return)
+        s.scope.launch { s.refreshGit() }
+    }
+}
+
+class FilterGroup : DefaultActionGroup() {
+    init {
+        TaskFilter.entries.forEach { f ->
+            add(object : ToggleAction(f.name.lowercase().replaceFirstChar { it.uppercase() }) {
+                override fun getActionUpdateThread() = ActionUpdateThread.BGT
+                override fun isSelected(e: AnActionEvent) = e.project?.let { FartViewState.getInstance(it).filter.value == f } == true
+                override fun setSelected(e: AnActionEvent, state: Boolean) {
+                    e.project?.let { FartViewState.getInstance(it).filter.value = f }
+                }
+            })
+        }
+    }
+}
+
+// ---- Folders ---------------------------------------------------------------------------
+
+class NewFolderAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun actionPerformed(e: AnActionEvent) {
+        val name = Messages.showInputDialog(e.project, "Folder name:", "New Folder", null)
+        if (!name.isNullOrBlank()) TaskService.getInstance(e.project!!).createFolder(name)
+    }
+}
+
+abstract class FolderAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = e.getData(FartDataKeys.FOLDER) != null }
+}
+
+class RenameFolderAction : FolderAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        val f = e.getData(FartDataKeys.FOLDER) ?: return
+        val name = Messages.showInputDialog(e.project, "Folder name:", "Rename Folder", null, f.name, null)
+        if (!name.isNullOrBlank()) TaskService.getInstance(e.project!!).renameFolder(f.id, name)
+    }
+}
+
+class DeleteFolderAction : FolderAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        val f = e.getData(FartDataKeys.FOLDER) ?: return
+        val service = TaskService.getInstance(e.project!!)
+        val n = service.model.value.tasks.count { it.folderId == f.id }
+        val msg = if (n == 0) "Delete folder “${f.name}”?"
+        else "Delete folder “${f.name}”? Its $n task${if (n == 1) "" else "s"} will move to ungrouped; no tasks are removed."
+        if (Messages.showOkCancelDialog(e.project, msg, "Delete Folder", "Delete", "Cancel", null) == Messages.OK) service.deleteFolder(f.id)
+    }
+}
+
+class MoveFolderUpAction : FolderAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        TaskService.getInstance(e.project!!).moveFolder(e.getData(FartDataKeys.FOLDER)?.id ?: return, -1)
+    }
+}
+
+class MoveFolderDownAction : FolderAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        TaskService.getInstance(e.project!!).moveFolder(e.getData(FartDataKeys.FOLDER)?.id ?: return, +1)
+    }
+}

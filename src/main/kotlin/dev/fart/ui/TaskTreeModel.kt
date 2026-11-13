@@ -1,0 +1,51 @@
+package dev.fart.ui
+
+import dev.fart.git.WorktreeInfo
+import dev.fart.tasks.FartModel
+import dev.fart.tasks.FolderRecord
+import dev.fart.tasks.TaskRecord
+
+/** UI-free tree structure for the tool window (DESIGN §6.1). */
+sealed interface TreeItem {
+    data class Folder(val folder: FolderRecord, val tasks: List<TaskRecord>) : TreeItem
+    data class Task(val task: TaskRecord) : TreeItem
+    data class Unmanaged(val worktrees: List<WorktreeInfo>) : TreeItem
+    data class UnmanagedWorktree(val worktree: WorktreeInfo) : TreeItem
+}
+
+object TaskTreeModel {
+    /**
+     * Folders in manual order first (empty ones stay visible), then ungrouped tasks; tasks sorted by recency.
+     * In *Archived*, only folders that contain archived tasks are shown.
+     */
+    fun build(model: FartModel, filter: TaskFilter): List<TreeItem> {
+        fun visible(t: TaskRecord) = when (filter) {
+            TaskFilter.ACTIVE -> !t.archived
+            TaskFilter.ARCHIVED -> t.archived
+            TaskFilter.ALL -> true
+        }
+        val tasks = model.tasks.filter(::visible).sortedByDescending { it.lastUpdated }
+        val folderIds = model.folders.map { it.id }.toSet()
+        val byFolder = tasks.groupBy { it.folderId?.takeIf { id -> id in folderIds } }
+        val result = mutableListOf<TreeItem>()
+        for (f in model.folders) {
+            val children = byFolder[f.id].orEmpty()
+            if (filter == TaskFilter.ARCHIVED && children.isEmpty()) continue
+            result += TreeItem.Folder(f, children)
+        }
+        byFolder[null].orEmpty().mapTo(result) { TreeItem.Task(it) }
+        if (filter != TaskFilter.ARCHIVED && model.unmanaged.isNotEmpty()) result += TreeItem.Unmanaged(model.unmanaged)
+        return result
+    }
+
+    fun ago(millis: Long, now: Long = System.currentTimeMillis()): String {
+        val s = (now - millis) / 1000
+        return when {
+            millis <= 0 -> ""
+            s < 60 -> "just now"
+            s < 3600 -> "${s / 60}m"
+            s < 86_400 -> "${s / 3600}h"
+            else -> "${s / 86_400}d"
+        }
+    }
+}

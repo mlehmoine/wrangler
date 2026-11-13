@@ -1,22 +1,53 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
 plugins {
     id 'org.jetbrains.kotlin.jvm' version '2.4.21'
+    id 'org.jetbrains.kotlin.plugin.serialization' version '2.4.21'
+    id 'org.jetbrains.intellij.platform' version '2.20.1'
 }
 
-group = 'org.example'
-version = '1.0-SNAPSHOT'
+group = 'dev.fart'
+version = '0.1.0-SNAPSHOT'
 
 repositories {
     mavenCentral()
+    intellijPlatform {
+        defaultRepositories()
+    }
 }
 
 dependencies {
+    intellijPlatform {
+        intellijIdea(providers.gradleProperty('platformVersion'))
+        bundledPlugin 'Git4Idea'
+        bundledPlugin 'org.jetbrains.plugins.terminal'
+        bundledPlugin 'com.intellij.modules.json'
+        bundledModule 'intellij.json.backend'
+        testFramework TestFrameworkType.Platform.INSTANCE
+    }
+    // kotlinx.serialization runtime is provided by the platform; only compile against it.
+    compileOnly 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'
     testImplementation 'org.jetbrains.kotlin:kotlin-test'
+    testImplementation 'junit:junit:4.13.2'
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(25)   // 2026.2 platform is compiled for Java 25
+}
+
+intellijPlatform {
+    pluginConfiguration {
+        id = 'dev.fart'
+        name = 'Fart'
+        version = project.version
+        ideaVersion {
+            sinceBuild = providers.gradleProperty('pluginSinceBuild')
+            untilBuild = provider { null }
+        }
+    }
 }
 
 test {
-    useJUnitPlatform()
+    useJUnit()
 }

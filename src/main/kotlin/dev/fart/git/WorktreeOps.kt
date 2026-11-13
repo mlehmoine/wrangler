@@ -1,0 +1,104 @@
+package dev.fart.git
+
+import java.nio.file.Path
+
+data class AheadBehind(val ahead: Int, val behind: Int)
+
+sealed interface BranchCheck {
+    data object Ok : BranchCheck
+    data class Invalid(val reason: String) : BranchCheck
+    data class ExistsLocally(val branch: String) : BranchCheck
+    data class ExistsOnRemote(val remoteRef: String) : BranchCheck
+    /** git can't create `a/b` if `a` exists, or `a` if `a/b` exists. */
+    data class PrefixCollision(val existing: String) : BranchCheck
+
+    companion object {
+        /** In-memory check against pre-loaded branch lists (used live by the New Task dialog). */
+        fun of(branch: String, locals: Collection<String>, remotes: Collection<String>): BranchCheck {
+            if (!GitRefNames.isValidBranch(branch)) return Invalid("\"$branch\" is not a valid branch name")
+            if (branch in locals) return ExistsLocally(branch)
+            locals.firstOrNull { branch.startsWith("$it/") || it.startsWith("$branch/") }?.let { return PrefixCollision(it) }
+            remotes.firstOrNull { it.substringAfter('/') == branch }?.let { return ExistsOnRemote(it) }
+            return Ok
+        }
+
+        /** First free `branch-2`, `branch-3`, … */
+        fun suffixed(branch: String, locals: Collection<String>, remotes: Collection<String>): String =
+            generateSequence(2) { it + 1 }.map { "$branch-$it" }.first { of(it, locals, remotes) == Ok }
+    }
+}
+
+/** Git operations on a repository and its worktrees. All non-destructive (DESIGN §3.6). */
+class WorktreeOps(private val git: GitCli = GitCli()) {
+
+    suspend fun userName(repo: Path): String? =
+        git.run(repo, "config", "user.name").takeIf { it.ok }?.stdout?.trim()?.ifEmpty { null }
+
+    suspend fun currentBranch(repo: Path): String? =
+        git.run(repo, "symbolic-ref", "--quiet", "--short", "HEAD").takeIf { it.ok }?.stdout?.trim()?.ifEmpty { null }
+
+    /** False for a freshly `git init`-ed repo: HEAD names a branch that has no commit yet. */
+    suspend fun hasCommits(repo: Path): Boolean = git.run(repo, "rev-parse", "--verify", "--quiet", "HEAD").ok
+
+    /** True if [ref] (branch, remote branch, tag, sha) names a commit. */
+    suspend fun resolvesToCommit(repo: Path, ref: String): Boolean =
+        git.run(repo, "rev-parse", "--verify", "--quiet", "$ref^{commit}").ok
+
+    suspend fun listWorktrees(repo: Path): List<WorktreeInfo> =
+        WorktreeListParser.parse(git.run(repo, "worktree", "list", "--porcelain").orThrow().stdout)
+
+    suspend fun localBranches(repo: Path): List<String> =
+        git.run(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").orThrow().stdout.lines().filter { it.isNotBlank() }
+
+    suspend fun remoteBranches(repo: Path): List<String> =
+        git.run(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes/").orThrow().stdout.lines()
+            .filter { it.isNotBlank() && !it.endsWith("/HEAD") }
+
+    suspend fun checkNewBranch(repo: Path, branch: String): BranchCheck {
+        if (!git.run(repo, "check-ref-format", "--branch", branch).ok) return BranchCheck.Invalid("\"$branch\" is not a valid branch name")
+        return BranchCheck.of(branch, localBranches(repo), remoteBranches(repo))
+    }
+
+    /** Fetches the remote a base like `origin/main` lives on. Failure is non-fatal (DESIGN §3.1 step 1). */
+    suspend fun fetchBaseIfRemote(repo: Path, base: String): Boolean {
+        val remotes = git.run(repo, "remote").stdout.lines().filter { it.isNotBlank() }
+        val remote = remotes.firstOrNull { base.startsWith("$it/") } ?: return true
+        return git.run(repo, "fetch", remote, base.removePrefix("$remote/")).ok
+    }
+
+    /** `git worktree add -b <branch> <path> <base>` or, for an existing branch, `git worktree add <path> <branch>`. */
+    suspend fun addWorktree(repo: Path, path: Path, branch: String, base: String?, createBranch: Boolean) {
+        val args = if (createBranch) listOf("worktree", "add", "-b", branch, path.toString()) + listOfNotNull(base)
+        else listOf("worktree", "add", path.toString(), branch)
+        git.run(repo, *args.toTypedArray()).orThrow()
+    }
+
+    suspend fun status(worktree: Path): WorkingTreeStatus =
+        GitStatusParser.parse(git.run(worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all").orThrow().stdout)
+
+    suspend fun aheadBehind(repo: Path, branch: String, base: String): AheadBehind? {
+        val r = git.run(repo, "rev-list", "--left-right", "--count", "$base...$branch")
+        if (!r.ok) return null
+        val (behind, ahead) = r.stdout.trim().split(Regex("\\s+")).map { it.toInt() }
+        return AheadBehind(ahead, behind)
+    }
+
+    suspend fun isMerged(repo: Path, branch: String, base: String): Boolean =
+        git.run(repo, "merge-base", "--is-ancestor", branch, base).ok
+
+    /** Commits everything, running the user's git hooks as normal. */
+    suspend fun commitWip(worktree: Path, message: String) {
+        git.run(worktree, "add", "-A").orThrow()
+        git.run(worktree, "commit", "-m", message).orThrow()
+    }
+
+    /** Never `--force`: git refuses if the worktree is dirty, which is what we want. */
+    suspend fun removeWorktree(repo: Path, worktree: Path): GitResult =
+        git.run(repo, "worktree", "remove", worktree.toString())
+
+    /** `git branch -d` only: refuses unmerged branches. */
+    suspend fun deleteMergedBranch(repo: Path, branch: String): GitResult =
+        git.run(repo, "branch", "-d", branch)
+
+    suspend fun prune(repo: Path): GitResult = git.run(repo, "worktree", "prune")
+}

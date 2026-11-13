@@ -1,0 +1,62 @@
+<idea-plugin>
+    <id>dev.fart</id>
+    <name>Fart</name>
+    <vendor>Fart</vendor>
+    <description><![CDATA[
+    Run coding agents in parallel, one per git worktree, with first-class worktree and branch
+    lifecycle, live status, and a native chat view.
+    ]]></description>
+
+    <!-- DESIGN §8: platform + Git + terminal only, so it installs in every JetBrains IDE. -->
+    <depends>com.intellij.modules.platform</depends>
+    <depends>Git4Idea</depends>
+    <depends>org.jetbrains.plugins.terminal</depends>
+    <depends optional="true" config-file="fart-json.xml">com.intellij.modules.json</depends>
+
+    <extensionPoints>
+        <extensionPoint qualifiedName="dev.fart.ticketResolver" interface="dev.fart.tickets.TicketResolver" dynamic="true"/>
+    </extensionPoints>
+
+    <extensions defaultExtensionNs="dev.fart">
+        <ticketResolver implementation="dev.fart.tickets.LinearTicketResolver"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Fart" anchor="left" icon="/icons/fart.svg"
+                    factoryClass="dev.fart.ui.FartToolWindowFactory"/>
+        <notificationGroup id="Fart" displayType="BALLOON"/>
+        <postStartupActivity implementation="dev.fart.tasks.FartStartupActivity"/>
+    </extensions>
+
+    <actions resource-bundle="messages.FartBundle">
+        <group id="Fart.ToolWindow.Toolbar">
+            <action id="Fart.NewTask" class="dev.fart.actions.NewTaskAction" icon="AllIcons.General.Add"/>
+            <action id="Fart.NewFolder" class="dev.fart.actions.NewFolderAction" icon="AllIcons.Actions.NewFolder"/>
+            <action id="Fart.OpenInIde" class="dev.fart.actions.OpenInIdeAction" icon="AllIcons.Actions.MoveToWindow"/>
+            <separator/>
+            <action id="Fart.Refresh" class="dev.fart.actions.RefreshAction" icon="AllIcons.Actions.Refresh"/>
+            <group id="Fart.Filter" class="dev.fart.actions.FilterGroup" popup="true" icon="AllIcons.General.Filter"/>
+        </group>
+
+        <group id="Fart.TaskPopup">
+            <reference ref="Fart.OpenInIde"/>
+            <action id="Fart.OpenTerminal" class="dev.fart.actions.OpenTerminalAction" icon="AllIcons.Nodes.Console"/>
+            <separator/>
+            <action id="Fart.RenameTask" class="dev.fart.actions.RenameTaskAction"/>
+            <action id="Fart.MoveToFolder" class="dev.fart.actions.MoveToFolderAction"/>
+            <action id="Fart.RetrySetup" class="dev.fart.actions.RetrySetupAction"/>
+            <action id="Fart.ShowSetupLog" class="dev.fart.actions.ShowSetupLogAction"/>
+            <separator/>
+            <action id="Fart.Archive" class="dev.fart.actions.ArchiveTaskAction"/>
+            <action id="Fart.RemoveTask" class="dev.fart.actions.RemoveTaskAction" icon="AllIcons.General.Remove"/>
+            <separator/>
+            <action id="Fart.Adopt" class="dev.fart.actions.AdoptWorktreeAction"/>
+            <separator/>
+            <action id="Fart.NewTaskInFolder" class="dev.fart.actions.NewTaskInFolderAction"/>
+            <action id="Fart.RenameFolder" class="dev.fart.actions.RenameFolderAction"/>
+            <action id="Fart.MoveFolderUp" class="dev.fart.actions.MoveFolderUpAction" icon="AllIcons.Actions.MoveUp"/>
+            <action id="Fart.MoveFolderDown" class="dev.fart.actions.MoveFolderDownAction" icon="AllIcons.Actions.MoveDown"/>
+            <action id="Fart.DeleteFolder" class="dev.fart.actions.DeleteFolderAction"/>
+        </group>
+    </actions>
+</idea-plugin>

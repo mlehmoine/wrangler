@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Fart project configuration",
+  "type": "object",
+  "properties": {
+    "branchTemplate": {
+      "type": "string",
+      "description": "Branch name template. Tokens: {slug}, {ticketId}, {title}, {user}.",
+      "default": "{user}/{slug}"
+    },
+    "baseBranch": { "type": "string", "description": "Default base branch for new tasks, e.g. main." },
+    "worktree": {
+      "type": "object",
+      "properties": {
+        "setup": { "$ref": "#/definitions/command", "description": "Run in the new worktree after it is created." },
+        "teardown": { "$ref": "#/definitions/command", "description": "Run in the worktree before it is removed." }
+      },
+      "additionalProperties": false
+    }
+  },
+  "definitions": {
+    "command": {
+      "description": "Path to an executable (relative to the main checkout), or an argv array. Not run through a shell.",
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+      ]
+    }
+  }
+}
