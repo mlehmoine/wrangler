@@ -1,0 +1,70 @@
+package dev.fart
+
+import dev.fart.agents.AgentEvent
+import dev.fart.agents.acp.AcpCommand
+import dev.fart.agents.acp.AcpSession
+import dev.fart.agents.claude.ClaudeCodeAdapter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.nio.file.Files
+import kotlin.test.assertTrue
+
+/**
+ * Talks to the real Claude Code ACP adapter. Skipped unless run with `-Dfart.liveAgent=true`
+ * (uses your Claude login and a few tokens): ./gradlew test --tests dev.fart.LiveAgentTest -Dfart.liveAgent=true
+ */
+class LiveAgentTest {
+    /** Your own ~/.jetbrains/acp.json Claude entry (e.g. the Subscription ACP Agent plugin's), launched as configured. */
+    @Test fun acpJsonAgentRoundTrip() = runBlocking {
+        assumeTrue(System.getProperty("fart.liveAgent") == "true")
+        val agent = dev.fart.agents.AcpJsonAgents.load().firstOrNull { "claude" in it.command.args.joinToString(" ") }
+        assumeTrue("no Claude entry in ~/.jetbrains/acp.json", agent != null)
+        val dir = Files.createTempDirectory("fart-live")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val session = withTimeout(180_000) { agent!!.start(dev.fart.agents.SessionSpec(dir), scope) }
+            val events = mutableListOf<AgentEvent>()
+            scope.launch { session.events.collect { synchronized(events) { events += it } } }
+            withTimeout(120_000) { session.sendPrompt("Reply with exactly the word: pong") }
+            session.stop()
+            val all = synchronized(events) { events.toList() }
+            assertTrue("pong" in all.filterIsInstance<AgentEvent.AssistantDelta>().joinToString("") { it.text }.lowercase())
+            assertTrue(all.filterIsInstance<AgentEvent.SessionStarted>().single().agentId == agent!!.id)
+            val account = all.filterIsInstance<AgentEvent.Account>().lastOrNull()
+            println("acp.json agent '${agent.name}' account: ${account?.label} kind=${account?.kind} subscription=${account?.subscription}")
+            assertTrue(account?.subscription == true, "expected a subscription login, got $account")
+        } finally {
+            scope.cancel()
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun realAdapterRoundTrip() = runBlocking {
+        assumeTrue(System.getProperty("fart.liveAgent") == "true")
+        val npx = ClaudeCodeAdapter.npx() ?: error("npx not found")
+        val dir = Files.createTempDirectory("fart-live")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val session = withTimeout(120_000) {
+                AcpSession.launch(AcpCommand(npx.toString(), listOf("-y", ClaudeCodeAdapter.PACKAGE)), dir, System.getenv(), scope, null, agentId = ClaudeCodeAdapter.ID)
+            }
+            val events = mutableListOf<AgentEvent>()
+            scope.launch { session.events.collect { synchronized(events) { events += it } } }
+            withTimeout(120_000) { session.sendPrompt("Reply with exactly the word: pong") }
+            session.stop()
+            val text = synchronized(events) { events.filterIsInstance<AgentEvent.AssistantDelta>().joinToString("") { it.text } }
+            assertTrue("pong" in text.lowercase(), text)
+            assertTrue(synchronized(events) { events.any { it is AgentEvent.SessionEnded } })
+        } finally {
+            scope.cancel()
+            dir.toFile().deleteRecursively()
+        }
+    }
+}

@@ -24,6 +24,8 @@ import dev.fart.git.BranchTemplate
 import dev.fart.git.WorktreePaths
 import dev.fart.setup.FartConfig
 import dev.fart.setup.SetupService
+import dev.fart.agents.SessionManager
+import dev.fart.ui.chat.ChatFiles
 import dev.fart.tasks.CreateTaskRequest
 import dev.fart.tasks.FolderRecord
 import dev.fart.tasks.TaskNaming
@@ -59,6 +61,9 @@ internal class NewTaskContext(
     val usedFallbackRoot: Boolean,
     val takenPaths: Set<Path>,
     val folders: List<FolderRecord>,
+    /** (id, display name) of every available agent, built-in first. */
+    val agents: List<Pair<String, String>> = emptyList(),
+    val lastAgentId: String? = null,
 )
 
 class NewTaskDialog internal constructor(
@@ -79,6 +84,10 @@ class NewTaskDialog internal constructor(
     private val mainNewBranch = JBCheckBox("Create and check out a new branch")
     private val baseCombo = ComboBox((listOf(ctx.defaultBase) + ctx.localBranches + ctx.remoteBranches).distinct().toTypedArray()).apply { isEditable = true }
     private val folderCombo = ComboBox(arrayOf<FolderRecord?>(null) + ctx.folders)
+    internal val agentCombo = ComboBox(ctx.agents.toTypedArray()).apply {
+        renderer = textListCellRenderer { it?.second ?: "" }
+        selectedItem = ctx.agents.firstOrNull { it.first == ctx.lastAgentId } ?: ctx.agents.firstOrNull()
+    }
 
     private var nameEdited = false
     private var branchEdited = false
@@ -137,6 +146,7 @@ class NewTaskDialog internal constructor(
         row("Worktree:") { cell(worktreeField).align(AlignX.FILL) }
         collapsibleGroup("Options") {
             row("Base branch:") { cell(baseCombo).align(AlignX.FILL) }
+            row("Agent:") { cell(agentCombo) }
             row("Folder:") { cell(folderCombo) }
             if (ctx.usedFallbackRoot) row { comment("The repository's parent directory isn't writable, so worktrees go under ~/.fart/worktrees.") }
         }
@@ -234,6 +244,7 @@ class NewTaskDialog internal constructor(
             baseBranch = if (main) (ctx.currentBranch ?: "HEAD") else (baseCombo.editor.item as? String ?: ctx.defaultBase).trim(),
             worktreePath = if (main) null else Path.of(worktreeField.text.trim()),
             folderId = (folderCombo.selectedItem as? FolderRecord)?.id,
+            agentId = (agentCombo.selectedItem as? Pair<*, *>)?.first as? String,
         )
     }
 
@@ -265,6 +276,8 @@ class NewTaskDialog internal constructor(
                     usedFallbackRoot = fallback,
                     takenPaths = model.tasks.map { Path.of(it.worktreePath).normalize() }.toSet(),
                     folders = model.folders,
+                    agents = dev.fart.agents.AgentRegistry.all().map { it.id to it.displayName },
+                    lastAgentId = service.settings().lastAgentId,
                 )
             }
             if (ctx == null) {
@@ -289,8 +302,13 @@ class NewTaskDialog internal constructor(
                         NotificationType.INFORMATION,
                     ).notify(project)
                 }
-                SetupService.getInstance(project).runSetup(task)
-                // TODO(M2): open the task's chat tab and start the agent once setup succeeds.
+                // DESIGN §3.1 step 4 / §3.7: open the chat; start the agent only once setup succeeded.
+                withContext(Dispatchers.EDT) { ChatFiles.getInstance(project).open(task) }
+                val setupOk = SetupService.getInstance(project).runSetup(task)
+                val sessions = SessionManager.getInstance(project)
+                if (setupOk) sessions.start(task.id)
+                else sessions.chat(task.id).accept(dev.fart.agents.AgentEvent.Note(
+                    "Setup failed, so the agent wasn't started. Use Retry Setup in the task's menu, or send a message to start the agent anyway."))
             }
         }
     }

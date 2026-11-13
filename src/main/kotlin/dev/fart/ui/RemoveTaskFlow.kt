@@ -32,7 +32,12 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
     private suspend fun run() {
         val repo = service.repoRoot() ?: return
         val remover = TaskRemover(repo, service.ops)
-        // TODO(M2): block while an agent session is Working (rule 3).
+        val sessions = dev.fart.agents.SessionManager.getInstance(project)
+        if (sessions.status(task.id).busy) {   // DESIGN §3.6 rule 3
+            ui { Messages.showWarningDialog(project, "The agent is working in “${task.name}”. Interrupt or stop it before removing the task.", "Remove Task") }
+            return
+        }
+        sessions.stopNow(task.id)
         var check = withBackgroundProgress(project, "Checking “${task.name}” for uncommitted work") { remover.check(task) }
 
         val initial = check
@@ -64,7 +69,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                         "End task “${task.name}”? Fart touches no files and deletes no branch; the work stays in your checkout.",
                         "Finish Task", "Finish", "Cancel", null) == Messages.OK
                 }
-                if (ok) service.forgetTask(task.id)
+                if (ok) { ui { dev.fart.ui.chat.ChatFiles.getInstance(project).close(task.id) }; service.forgetTask(task.id) }
                 return
             }
             is TaskRemover.Check.Clean -> ui { ConfirmDialog(c).let { if (it.showAndGet()) it.deleteBranch else null } } ?: return
@@ -86,9 +91,9 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                 remover.remove(task, deleteBranch, if (runTeardown) ({ setup.runTeardown(task) }) else null)
             }
             when (result) {
-                TaskRemover.Result.Removed -> { service.forgetTask(task.id); service.refreshGit(); return }
+                TaskRemover.Result.Removed -> { closeChat(); service.forgetTask(task.id); service.refreshGit(); return }
                 is TaskRemover.Result.BranchKept -> {
-                    service.forgetTask(task.id); service.refreshGit()
+                    closeChat(); service.forgetTask(task.id); service.refreshGit()
                     ui { Messages.showWarningDialog(project, "Worktree removed, but the branch was kept:\n${result.message}", "Remove Task") }
                     return
                 }
@@ -138,6 +143,8 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             check.branchReason?.let { row { comment(it) } }
         }
     }
+
+    private suspend fun closeChat() = ui { dev.fart.ui.chat.ChatFiles.getInstance(project).close(task.id) }
 
     private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
 }

@@ -9,6 +9,9 @@ import javax.swing.Icon
 object FartIcons {
     fun status(s: TaskStatus): Icon = when (s) {
         TaskStatus.NEEDS_YOU -> AllIcons.General.BalloonWarning
+        TaskStatus.DONE_UNREAD -> AllIcons.General.BalloonInformation
+        TaskStatus.WORKING -> AnimatedIcon.Default.INSTANCE
+        TaskStatus.IDLE -> AllIcons.Actions.Checked
         TaskStatus.SETUP_FAILED -> AllIcons.General.Error
         TaskStatus.SETTING_UP -> AnimatedIcon.Default.INSTANCE
         TaskStatus.WARNING -> AllIcons.General.Warning

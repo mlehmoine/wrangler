@@ -8,6 +8,7 @@ import com.intellij.openapi.components.Storage
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
+import dev.fart.agents.AgentStatus
 import dev.fart.git.BranchTemplate
 import dev.fart.git.GitCli
 import dev.fart.git.WorktreeInfo
@@ -33,9 +34,11 @@ data class FartModel(
     val git: Map<String, TaskGitInfo> = emptyMap(),
     /** Worktrees of this repo not tracked by Fart (DESIGN §3.4); adoptable. */
     val unmanaged: List<WorktreeInfo> = emptyList(),
+    /** Live agent status per task id (not persisted). */
+    val agents: Map<String, AgentStatus> = emptyMap(),
 ) {
     fun task(id: String) = tasks.firstOrNull { it.id == id }
-    fun status(task: TaskRecord) = TaskStatus.of(task, git[task.id])
+    fun status(task: TaskRecord) = TaskStatus.of(task, git[task.id], agents[task.id])
     val mainCheckoutHolder get() = tasks.firstOrNull { it.mainCheckout && !it.archived }
 }
 
@@ -48,6 +51,7 @@ data class CreateTaskRequest(
     /** Null for a main-checkout task. */
     val worktreePath: Path?,
     val folderId: String?,
+    val agentId: String? = null,
 )
 
 @Service(Service.Level.PROJECT)
@@ -135,6 +139,7 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
             branch = req.branch
             baseBranch = req.baseBranch
             folderId = req.folderId
+            agentId = req.agentId
             mainCheckout = isMain
             lastUpdated = System.currentTimeMillis()
             lastRead = lastUpdated
@@ -144,6 +149,7 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
         mutate {
             state.tasks += task
             state.lastFolderId = req.folderId
+            if (req.agentId != null) state.lastAgentId = req.agentId
         }
         scope.launch { refreshGit() }
         return task
@@ -155,6 +161,13 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
             if (touch) it.lastUpdated = System.currentTimeMillis()
         }
     }
+
+    fun setAgentStatus(taskId: String, status: AgentStatus) {
+        _model.update { it.copy(agents = it.agents + (taskId to status)) }
+    }
+
+    /** Opening/focusing a task's chat marks it read ("Done, unread" → "Idle"). */
+    fun markRead(id: String) = updateTask(id, touch = false) { lastRead = System.currentTimeMillis() }
 
     fun rename(id: String, newName: String) = updateTask(id) { name = newName.trim() }
 

@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import org.jetbrains.plugins.terminal.TerminalToolWindowManager
 import java.nio.file.Files
 import java.nio.file.Path
+import com.intellij.openapi.vfs.LocalFileSystem
 
 object FartActions {
     /**
@@ -37,7 +38,10 @@ object FartActions {
     }
 
     fun openTerminal(project: Project, task: TaskRecord) {
-        TerminalToolWindowManager.getInstance(project)
-            .createNewSession(task.worktreePath, task.name, null, true, false)
+        val dir = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(task.worktreePath)) ?: return
+        // Deprecated but public. Its replacement (TerminalToolWindowTabsManager) is @Experimental and lives in the
+        // separate intellij.terminal.frontend module, which would need its own <dependencies> entry.
+        @Suppress("DEPRECATION")
+        TerminalToolWindowManager.getInstance(project).openTerminalIn(dir)
     }
 }

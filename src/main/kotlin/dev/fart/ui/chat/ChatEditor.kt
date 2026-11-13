@@ -1,0 +1,250 @@
+package dev.fart.ui.chat
+
+import androidx.compose.runtime.mutableStateOf
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.fileEditor.FileEditorState
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.fileTypes.PlainTextFileType
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.ComboBox
+import com.intellij.openapi.util.UserDataHolderBase
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.ui.EditorTextField
+import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
+import com.intellij.ui.components.JBLabel
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
+import dev.fart.actions.FartActions
+import dev.fart.agents.SessionManager
+import dev.fart.agents.SessionMode
+import dev.fart.agents.SessionState
+import dev.fart.tasks.FartModel
+import dev.fart.tasks.TaskRecord
+import dev.fart.tasks.TaskService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.launch
+import org.jetbrains.jewel.bridge.JewelComposePanel
+import java.awt.BorderLayout
+import java.awt.FlowLayout
+import java.awt.event.KeyEvent
+import java.beans.PropertyChangeListener
+import java.nio.file.Path
+import javax.swing.JButton
+import javax.swing.JComponent
+import javax.swing.JPanel
+import javax.swing.KeyStroke
+
+/**
+ * A task's chat (DESIGN §6.2/§6.3): Swing outside (header, prompt box), Compose/Jewel transcript inside.
+ * No Swing is nested inside Compose.
+ */
+class ChatEditor(private val project: Project, private val file: ChatVirtualFile) : UserDataHolderBase(), FileEditor {
+    private val taskId = file.taskId
+    private val sessions = SessionManager.getInstance(project)
+    private val tasks = TaskService.getInstance(project)
+    private val chat = sessions.chat(taskId)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
+
+    /** Compose reads this; updated from the session flow at most ~30×/s (DESIGN §6.3 throttling). */
+    private val chatState = mutableStateOf(chat.state.value)
+
+    private val title = JBLabel().apply { font = JBUI.Fonts.label().asBold() }
+    private val subtitle = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+    private val statusLabel = JBLabel()
+    private val modeCombo = ComboBox<SessionMode>().apply {
+        renderer = textListCellRenderer { it?.name ?: "" }
+        toolTipText = "Agent permission mode"
+    }
+    private var updatingModes = false
+    /** Which agent the next session uses; switchable only while no agent is running. */
+    private val agentCombo = ComboBox<Pair<String, String>>().apply {
+        renderer = textListCellRenderer { it?.second ?: "" }
+        toolTipText = "Agent for this task (change it while the agent is stopped)"
+    }
+    /** The agent's login, e.g. "Claude Team"; warns when it isn't a subscription login. */
+    private val accountLabel = JBLabel()
+    private var updatingAgents = false
+    private val prompt = EditorTextField("", project, PlainTextFileType.INSTANCE).apply {
+        setOneLineMode(false)
+        setPlaceholder("Message the agent — Enter to send, Shift+Enter for a new line")
+        setShowPlaceholderWhenFocused(true)
+        addSettingsProvider { it.settings.isUseSoftWraps = true; it.setVerticalScrollbarVisible(true) }
+    }
+    private val sendButton = JButton("Send", AllIcons.Actions.Execute)
+    private val stopButton = JButton("Interrupt", AllIcons.Actions.Suspend)
+
+    private val root = JPanel(BorderLayout())
+
+    init {
+        val header = JPanel(BorderLayout()).apply {
+            border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(JBUI.CurrentTheme.ToolWindow.headerBorderBackground()), JBUI.Borders.empty(6, 10))
+            add(JPanel(BorderLayout()).apply { isOpaque = false; add(title, BorderLayout.NORTH); add(subtitle, BorderLayout.SOUTH) }, BorderLayout.CENTER)
+            add(JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
+                isOpaque = false
+                add(accountLabel); add(statusLabel); add(agentCombo); add(modeCombo)
+                add(button("Open in IDE", AllIcons.Actions.MoveToWindow) { task()?.let { FartActions.openInIde(project, it) } })
+                add(button("Terminal", AllIcons.Nodes.Console) { task()?.let { FartActions.openTerminal(project, it) } })
+                add(button("New Session", AllIcons.General.Add) { sessions.newSession(taskId) })
+                add(button("Stop Agent", AllIcons.Actions.Cancel) { sessions.stop(taskId) })
+            }, BorderLayout.EAST)
+        }
+
+        val transcript = JewelComposePanel {
+            ChatTranscript(
+                state = chatState.value,
+                onPermission = { requestId, optionId -> sessions.answerPermission(taskId, requestId, optionId) },
+                onOpenPath = ::openPath,
+            )
+        }
+
+        val promptPanel = JPanel(BorderLayout(6, 0)).apply {
+            border = JBUI.Borders.compound(JBUI.Borders.customLineTop(JBUI.CurrentTheme.ToolWindow.headerBorderBackground()), JBUI.Borders.empty(6, 10))
+            add(prompt, BorderLayout.CENTER)
+            add(JPanel(BorderLayout(0, 4)).apply { isOpaque = false; add(sendButton, BorderLayout.NORTH); add(stopButton, BorderLayout.SOUTH) }, BorderLayout.EAST)
+        }
+        prompt.preferredSize = JBUI.size(400, 80)
+
+        root.add(header, BorderLayout.NORTH)
+        root.add(transcript, BorderLayout.CENTER)
+        root.add(promptPanel, BorderLayout.SOUTH)
+
+        sendButton.addActionListener { send() }
+        stopButton.addActionListener { sessions.interrupt(taskId) }
+        agentCombo.addActionListener {
+            @Suppress("UNCHECKED_CAST")
+            if (!updatingAgents) (agentCombo.selectedItem as? Pair<String, String>)?.let { sessions.setAgent(taskId, it.first) }
+        }
+        reloadAgents()
+        modeCombo.addActionListener {
+            if (!updatingModes) (modeCombo.selectedItem as? SessionMode)?.let { sessions.setMode(taskId, it.id) }
+        }
+        object : DumbAwareAction() {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            override fun actionPerformed(e: AnActionEvent) = send()
+        }.registerCustomShortcutSet(CustomShortcutSet(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0)), prompt)
+        prompt.document.addDocumentListener(object : DocumentListener {
+            override fun documentChanged(event: DocumentEvent) = updateButtons(chatState.value)
+        }, this)
+
+        @OptIn(FlowPreview::class)
+        scope.launch { chat.state.sample(33).collect { s -> chatState.value = s; updateFromChat(s) } }
+        scope.launch { tasks.model.map { it.task(taskId) to it }.distinctUntilChanged().collect { (t, m) -> updateHeader(t, m) } }
+        updateFromChat(chat.state.value)
+    }
+
+    private fun task(): TaskRecord? = tasks.model.value.task(taskId)
+
+    /** Built-in agents plus ~/.jetbrains/acp.json entries; re-read when the tab is shown. */
+    private fun reloadAgents() {
+        val agents = dev.fart.agents.AgentRegistry.all().map { it.id to it.displayName }
+        val current = task()?.agentId ?: agents.firstOrNull()?.first
+        updatingAgents = true
+        try {
+            agentCombo.removeAllItems()
+            agents.forEach(agentCombo::addItem)
+            agentCombo.selectedItem = agents.firstOrNull { it.first == current } ?: agents.firstOrNull()
+        } finally {
+            updatingAgents = false
+        }
+    }
+
+    private fun send() {
+        val text = prompt.text.trim()
+        if (text.isEmpty() || chatState.value.session.busy) return
+        prompt.text = ""
+        sessions.send(taskId, text)
+    }
+
+    private fun updateFromChat(s: ChatState) {
+        updatingModes = true
+        try {
+            val current = (0 until modeCombo.itemCount).map { modeCombo.getItemAt(it) }
+            if (current != s.modes) { modeCombo.removeAllItems(); s.modes.forEach(modeCombo::addItem) }
+            modeCombo.selectedItem = s.modes.firstOrNull { it.id == s.currentMode }
+            modeCombo.isVisible = s.modes.isNotEmpty()
+            modeCombo.isEnabled = s.session.running
+        } finally {
+            updatingModes = false
+        }
+        agentCombo.isEnabled = !s.session.running
+        accountLabel.text = s.account?.let { a ->
+            when {
+                !a.authenticated -> "Not logged in"
+                a.subscription -> a.label
+                else -> "${a.label} (${a.kind}, not a subscription)"
+            }
+        } ?: ""
+        accountLabel.foreground = if (s.account?.let { it.subscription && it.authenticated } == false) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getContextHelpForeground()
+        accountLabel.toolTipText = s.account?.let { if (it.subscription) "Using your Claude subscription login" else "Not using a Claude subscription: usage may be billed to an API key" }
+        statusLabel.text = when (val st = s.session) {
+            SessionState.NotStarted -> "Not started"
+            SessionState.Starting -> "Starting…"
+            SessionState.Working -> "Working"
+            SessionState.AwaitingPermission -> "Needs you"
+            SessionState.Idle -> "Idle"
+            is SessionState.Ended -> "Agent ${st.reason.name.lowercase()}"
+        } + (s.usage?.let { "  ·  ${"%,d".format(it.usedTokens)} tokens" + (it.cost?.let { c -> " · $c" } ?: "") } ?: "")
+        statusLabel.foreground = if (s.session is SessionState.AwaitingPermission) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getLabelForeground()
+        updateButtons(s)
+        ChatFiles.getInstance(project).updatePresentation(taskId)
+    }
+
+    private fun updateButtons(s: ChatState) {
+        sendButton.isEnabled = !s.session.busy && prompt.text.isNotBlank()
+        stopButton.isEnabled = s.session is SessionState.Working || s.session is SessionState.AwaitingPermission
+    }
+
+    private fun updateHeader(t: TaskRecord?, model: FartModel) {
+        if (t == null) { title.text = "Task removed"; return }
+        title.text = t.name + if (t.mainCheckout) "  (main checkout)" else ""
+        val parts = mutableListOf(t.branch.ifEmpty { "(detached)" })
+        t.ticketId?.let { parts += it }
+        t.info.forEach { (k, v) -> parts += "$k=$v" }
+        chatState.value.title?.let { parts += "“$it”" }
+        subtitle.text = parts.joinToString("  ·  ")
+        subtitle.toolTipText = t.worktreePath
+        ChatFiles.getInstance(project).updatePresentation(taskId)
+    }
+
+    /** File paths in messages and tool cards open in the task's worktree (DESIGN §6.2). */
+    private fun openPath(path: String, line: Int?) {
+        val t = task() ?: return
+        val p = Path.of(path).let { if (it.isAbsolute) it else Path.of(t.worktreePath).resolve(it) }
+        val vf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(p) ?: return
+        OpenFileDescriptor(project, vf, (line ?: 1) - 1, 0).navigate(true)
+    }
+
+    private fun button(text: String, icon: javax.swing.Icon, onClick: () -> Unit) = JButton(icon).apply {
+        toolTipText = text
+        isBorderPainted = false
+        isContentAreaFilled = false
+        addActionListener { onClick() }
+    }
+
+    override fun getComponent(): JComponent = root
+    override fun getPreferredFocusedComponent(): JComponent = prompt
+    override fun getName() = "Chat"
+    override fun getFile() = file
+    override fun setState(state: FileEditorState) {}
+    override fun isModified() = false
+    override fun isValid() = true
+    override fun selectNotify() { tasks.markRead(taskId); if (!chatState.value.session.running) reloadAgents() }
+    override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
+    override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
+    override fun dispose() { scope.cancel() }
+}

@@ -16,7 +16,6 @@ import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.TreeSpeedSearch
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.tree.TreeUtil
-import dev.fart.actions.FartActions
 import dev.fart.tasks.FartModel
 import dev.fart.tasks.TaskService
 import dev.fart.tasks.TaskStatus
@@ -159,7 +158,6 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
     // ---- Interaction --------------------------------------------------------------------
 
     private fun installDoubleClick() {
-        // TODO(M2): open the task's chat tab. Until chats exist, double-click/Enter opens the worktree.
         object : com.intellij.ui.DoubleClickListener() {
             override fun onDoubleClick(event: MouseEvent): Boolean = openSelected()
         }.installOn(tree)
@@ -168,7 +166,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
 
     private fun openSelected(): Boolean {
         val task = (tree.selectionPath?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? TreeItem.Task ?: return false
-        FartActions.openInIde(project, task.task)
+        dev.fart.ui.chat.ChatFiles.getInstance(project).open(task.task)
         return true
     }
 

@@ -1,0 +1,48 @@
+package dev.fart.agents
+
+import com.intellij.openapi.extensions.ExtensionPointName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import java.nio.file.Path
+
+/** Agent adapter SPI (DESIGN §4.1). Claude Code is the only one shipped in v1. */
+interface AgentAdapter {
+    val id: String
+    val displayName: String
+    fun availability(): Availability
+    /** Starts a new session with cwd = [spec].workingDir. */
+    suspend fun start(spec: SessionSpec, scope: CoroutineScope): AgentSession
+    /** Reattaches to an earlier session (e.g. after an IDE restart). */
+    suspend fun resume(spec: SessionSpec, sessionId: String, scope: CoroutineScope): AgentSession
+
+    companion object {
+        val EP_NAME: ExtensionPointName<AgentAdapter> = ExtensionPointName.create("dev.fart.agentAdapter")
+    }
+}
+
+sealed interface Availability {
+    data object Available : Availability
+    data class Unavailable(val reason: String) : Availability
+}
+
+data class SessionSpec(
+    val workingDir: Path,
+    /** Main-checkout tasks route file reads/writes through IDE documents (DESIGN §3.8). */
+    val clientFileOps: ClientFileOps? = null,
+)
+
+/** Client-side file operations offered to the agent (ACP `fs/read_text_file`, `fs/write_text_file`). */
+interface ClientFileOps {
+    suspend fun read(path: Path, line: Int?, limit: Int?): String
+    suspend fun write(path: Path, content: String)
+}
+
+interface AgentSession {
+    val sessionId: String
+    val events: Flow<AgentEvent>
+    suspend fun sendPrompt(text: String)
+    suspend fun answerPermission(requestId: String, optionId: String?)
+    suspend fun setMode(modeId: String)
+    suspend fun interrupt()
+    suspend fun stop()
+}

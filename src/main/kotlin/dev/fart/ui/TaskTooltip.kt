@@ -13,6 +13,7 @@ object TaskTooltip {
         if (!t.mainCheckout) append(" ← ").append(e(t.baseBranch))
         t.ticketUrl?.let { append("<br>Ticket: ").append(e(it)) }
         append("<br>Status: ").append(model.status(t).label)
+        model.agents[t.id]?.activity?.let { append("<br>").append(e(it)) }
         model.git[t.id]?.let { g ->
             val parts = mutableListOf<String>()
             g.status?.entries?.size?.takeIf { it > 0 }?.let { parts += "$it changed" }

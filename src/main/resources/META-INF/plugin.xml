@@ -11,14 +11,28 @@
     <depends>com.intellij.modules.platform</depends>
     <depends>Git4Idea</depends>
     <depends>org.jetbrains.plugins.terminal</depends>
+    <depends>com.intellij.modules.compose</depends>
     <depends optional="true" config-file="fart-json.xml">com.intellij.modules.json</depends>
+
+    <!-- Jewel Markdown lives in separate public platform modules that com.intellij.modules.compose does not
+         include. Without these, the chat tab fails at runtime with NoClassDefFoundError (tests don't see it:
+         their classpath is flat). Keep in sync with bundledModule entries in build.gradle. -->
+    <dependencies>
+        <module name="intellij.platform.jewel.markdown.core"/>
+        <module name="intellij.platform.jewel.markdown.ideLafBridgeStyling"/>
+        <module name="intellij.platform.jewel.markdown.extensions.gfmTables"/>
+        <module name="intellij.platform.jewel.markdown.extensions.gfmStrikethrough"/>
+        <module name="intellij.platform.jewel.markdown.extensions.autolink"/>
+    </dependencies>
 
     <extensionPoints>
         <extensionPoint qualifiedName="dev.fart.ticketResolver" interface="dev.fart.tickets.TicketResolver" dynamic="true"/>
+        <extensionPoint qualifiedName="dev.fart.agentAdapter" interface="dev.fart.agents.AgentAdapter" dynamic="true"/>
     </extensionPoints>
 
     <extensions defaultExtensionNs="dev.fart">
         <ticketResolver implementation="dev.fart.tickets.LinearTicketResolver"/>
+        <agentAdapter implementation="dev.fart.agents.claude.ClaudeCodeAdapter"/>
     </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
@@ -26,6 +40,9 @@
                     factoryClass="dev.fart.ui.FartToolWindowFactory"/>
         <notificationGroup id="Fart" displayType="BALLOON"/>
         <postStartupActivity implementation="dev.fart.tasks.FartStartupActivity"/>
+        <fileEditorProvider implementation="dev.fart.ui.chat.ChatEditorProvider"/>
+        <editorTabTitleProvider implementation="dev.fart.ui.chat.ChatTabTitleProvider"/>
+        <fileIconProvider implementation="dev.fart.ui.chat.ChatFileIconProvider" order="first"/>
     </extensions>
 
     <actions resource-bundle="messages.FartBundle">
@@ -39,6 +56,8 @@
         </group>
 
         <group id="Fart.TaskPopup">
+            <action id="Fart.OpenChat" class="dev.fart.actions.OpenChatAction" icon="AllIcons.Toolwindows.ToolWindowMessages"/>
+            <action id="Fart.StopAgent" class="dev.fart.actions.StopAgentAction" icon="AllIcons.Actions.Suspend"/>
             <reference ref="Fart.OpenInIde"/>
             <action id="Fart.OpenTerminal" class="dev.fart.actions.OpenTerminalAction" icon="AllIcons.Nodes.Console"/>
             <separator/>

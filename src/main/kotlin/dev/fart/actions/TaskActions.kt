@@ -20,6 +20,8 @@ import dev.fart.ui.FartViewState
 import dev.fart.ui.NewTaskDialog
 import dev.fart.ui.RemoveTaskFlow
 import dev.fart.ui.TaskFilter
+import dev.fart.ui.chat.ChatFiles
+import dev.fart.agents.SessionManager
 import kotlinx.coroutines.launch
 import java.nio.file.Files
 
@@ -47,6 +49,16 @@ class NewTaskInFolderAction : DumbAwareAction() {
     override fun actionPerformed(e: AnActionEvent) {
         NewTaskDialog.show(e.project ?: return, e.getData(FartDataKeys.FOLDER)?.id)
     }
+}
+
+class OpenChatAction : TaskAction() {
+    override fun actionPerformed(e: AnActionEvent) = ChatFiles.getInstance(e.project!!).open(single(e)!!)
+}
+
+class StopAgentAction : TaskAction() {
+    override fun enabled(e: AnActionEvent) =
+        single(e)?.let { SessionManager.getInstance(e.project!!).status(it.id).running } == true
+    override fun actionPerformed(e: AnActionEvent) { SessionManager.getInstance(e.project!!).stop(single(e)!!.id) }
 }
 
 class OpenInIdeAction : TaskAction() {
@@ -106,9 +118,9 @@ class ArchiveTaskAction : TaskAction() {
         super.update(e)
         e.presentation.text = if (tasks(e).all { it.archived }) "Unarchive" else "Archive"
     }
-    // TODO(M2): stop running agents first; refuse while an agent is Working (DESIGN §3.8).
     override fun actionPerformed(e: AnActionEvent) {
         val service = TaskService.getInstance(e.project!!)
+        val sessions = SessionManager.getInstance(e.project!!)
         val unarchive = tasks(e).all { it.archived }
         if (unarchive) {
             val holder = service.model.value.mainCheckoutHolder
@@ -120,7 +132,13 @@ class ArchiveTaskAction : TaskAction() {
                 service.setArchived(t.id, false)
             }
         } else {
-            tasks(e).forEach { service.setArchived(it.id, true) }
+            // Archive stops agents, but never while one is Working (DESIGN §3.6, §3.8).
+            val busy = tasks(e).filter { sessions.status(it.id).busy }
+            if (busy.isNotEmpty()) {
+                Messages.showWarningDialog(e.project, "The agent is working in “${busy.first().name}”. Interrupt or stop it first.", "Archive")
+                return
+            }
+            tasks(e).forEach { sessions.stop(it.id); service.setArchived(it.id, true) }
         }
     }
 }

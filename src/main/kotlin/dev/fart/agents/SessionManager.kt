@@ -1,0 +1,235 @@
+package dev.fart.agents
+
+import com.intellij.history.LocalHistory
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
+import dev.fart.agents.claude.ClaudeCodeAdapter
+import dev.fart.git.WorktreePaths
+import dev.fart.tasks.TaskRecord
+import dev.fart.tasks.TaskService
+import dev.fart.ui.chat.ChatItem
+import dev.fart.ui.chat.ChatReducer
+import dev.fart.ui.chat.ChatState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
+
+/** Live status of a task's agent, for the task list (DESIGN §5.2). */
+data class AgentStatus(
+    val state: SessionState,
+    /** What it's doing right now, e.g. "Running ls". */
+    val activity: String? = null,
+    val lastTurnEndedAt: Long? = null,
+)
+
+/**
+ * Owns the agent sessions of a project: at most one running session per task (DESIGN §2), the per-session
+ * event logs, and the chat state each chat tab observes.
+ */
+@Service(Service.Level.PROJECT)
+class SessionManager(private val project: Project, private val scope: CoroutineScope) {
+    private val tasks get() = TaskService.getInstance(project)
+    private val chats = ConcurrentHashMap<String, TaskChat>()
+    private val log = EventLog(Path.of(PathManager.getSystemPath(), "fart", WorktreePaths.shortHash(project.locationHash), "sessions"))
+
+    inner class TaskChat(val taskId: String) {
+        private val reducer = ChatReducer()
+        private val _state = MutableStateFlow(ChatState())
+        val state: StateFlow<ChatState> = _state.asStateFlow()
+        val lock = Mutex()
+        @Volatile var session: AgentSession? = null
+        var collector: Job? = null
+        private val pendingLog = ArrayList<AgentEvent>()
+        private var lastTurnEndedAt: Long? = null
+
+        @Synchronized
+        fun loadHistory(task: TaskRecord) {
+            val history = task.sessionIds.flatMap { log.read(it) }
+            // A session that was running when the IDE quit has no end event: close it for the reducer.
+            val closed = if (history.isNotEmpty() && SessionState.of(history).running)
+                history + AgentEvent.SessionEnded(EndReason.STOPPED, message = null) else history
+            _state.value = reducer.applyAll(closed)
+            lastTurnEndedAt = closed.lastOrNull { it is AgentEvent.TurnEnded }?.t
+            publishStatus(null)
+        }
+
+        /** Called from the agent's IO coroutine and from the UI; the reducer is not thread-safe. */
+        @Synchronized
+        fun accept(e: AgentEvent) {
+            val s = reducer.apply(e)
+            _state.value = s
+            session?.sessionId?.let { sid ->
+                synchronized(pendingLog) {
+                    pendingLog += e
+                    if (e !is AgentEvent.AssistantDelta && e !is AgentEvent.ThoughtDelta) {
+                        log.append(sid, pendingLog.toList()); pendingLog.clear()
+                    }
+                }
+            }
+            when (e) {
+                is AgentEvent.SessionStarted -> tasks.updateTask(taskId) {
+                    if (e.sessionId !in sessionIds) sessionIds += e.sessionId
+                }
+                is AgentEvent.TurnEnded -> { lastTurnEndedAt = e.t; tasks.updateTask(taskId) {} }
+                is AgentEvent.PermissionRequested, is AgentEvent.UserMessage, is AgentEvent.SessionEnded ->
+                    tasks.updateTask(taskId) {}
+                is AgentEvent.ToolCallUpdated -> if (e.status?.finished == true) refreshFiles(taskId, s, e.id)
+                else -> {}
+            }
+            if (e !is AgentEvent.AssistantDelta && e !is AgentEvent.ThoughtDelta && e !is AgentEvent.Usage) publishStatus(s)
+        }
+
+        fun publishStatus(s: ChatState?) {
+            val st = s ?: _state.value
+            val activity = when (st.session) {
+                SessionState.AwaitingPermission -> st.pendingPermissions.firstOrNull()?.let { "Waiting for you: ${it.title}" }
+                SessionState.Working -> st.items.lastOrNull { it is ChatItem.ToolCard && !it.status.finished }
+                    ?.let { (it as ChatItem.ToolCard).title } ?: "Thinking"
+                else -> null
+            }
+            tasks.setAgentStatus(taskId, AgentStatus(st.session, activity, lastTurnEndedAt))
+        }
+    }
+
+    fun chat(taskId: String): TaskChat = chats.computeIfAbsent(taskId) { id ->
+        TaskChat(id).also { c -> tasks.model.value.task(id)?.let(c::loadHistory) }
+    }
+
+    fun status(taskId: String): SessionState = chats[taskId]?.state?.value?.session ?: SessionState.NotStarted
+
+    // ---- Lifecycle -----------------------------------------------------------------------
+
+    /** Starts a fresh session (no prompt yet). No-op if one is running. */
+    fun start(taskId: String) = scope.launch { ensureSession(taskId, fresh = true) }
+
+    /** Sends [text], starting or resuming the agent first if needed. */
+    fun send(taskId: String, text: String) = scope.launch {
+        val task = tasks.model.value.task(taskId) ?: return@launch
+        val chat = chat(taskId)
+        val firstPrompt = chat.state.value.items.none { it is ChatItem.UserMsg }
+        val session = ensureSession(taskId, fresh = false) ?: return@launch
+        if (task.mainCheckout) beforeMainCheckoutTurn(task, chat)
+        val prompt = if (firstPrompt && task.ticketUrl != null && tasks.settings().includeTicketInPrompt)
+            "$text\n\n(Ticket: ${task.ticketUrl})" else text
+        try {
+            session.sendPrompt(prompt)
+        } catch (e: Exception) {
+            chat.accept(AgentEvent.Error("Couldn't send prompt: ${e.message}"))
+        }
+    }
+
+    fun answerPermission(taskId: String, requestId: String, optionId: String?) = scope.launch {
+        chats[taskId]?.session?.answerPermission(requestId, optionId)
+    }
+
+    fun interrupt(taskId: String) = scope.launch { runCatching { chats[taskId]?.session?.interrupt() } }
+
+    fun setMode(taskId: String, modeId: String) = scope.launch {
+        runCatching { chats[taskId]?.session?.setMode(modeId) }.onFailure {
+            chats[taskId]?.accept(AgentEvent.Error("Couldn't change mode: ${it.message}"))
+        }
+    }
+
+    fun stop(taskId: String) = scope.launch { stopNow(taskId) }
+
+    /** Chooses the agent for the task's next session. Only while no agent is running. */
+    fun setAgent(taskId: String, agentId: String) {
+        if (status(taskId).running) return
+        val task = tasks.model.value.task(taskId) ?: return
+        if (task.agentId == agentId) return
+        tasks.updateTask(taskId, touch = false) { this.agentId = agentId }
+        tasks.settings().lastAgentId = agentId
+        val name = AgentRegistry.find(agentId)?.displayName ?: agentId
+        chat(taskId).accept(AgentEvent.Note("Agent set to $name. Your next message starts a new session."))
+    }
+
+    suspend fun stopNow(taskId: String) {
+        val chat = chats[taskId] ?: return
+        chat.lock.withLock {
+            chat.session?.stop()
+            chat.collector?.join()
+            chat.session = null
+        }
+    }
+
+    /** Stops the current session and starts a new one; the old transcript stays as history. */
+    fun newSession(taskId: String) = scope.launch {
+        stopNow(taskId)
+        ensureSession(taskId, fresh = true)
+    }
+
+    private suspend fun ensureSession(taskId: String, fresh: Boolean): AgentSession? {
+        val chat = chat(taskId)
+        return chat.lock.withLock {
+            chat.session?.takeIf { chat.state.value.session.running }?.let { return@withLock it }
+            val task = tasks.model.value.task(taskId) ?: return@withLock null
+            val adapter = AgentRegistry.find(task.agentId) ?: run {
+                chat.accept(AgentEvent.Error("No agent adapter is installed")); return@withLock null
+            }
+            (adapter.availability() as? Availability.Unavailable)?.let {
+                chat.accept(AgentEvent.Error(it.reason, recoverable = false)); return@withLock null
+            }
+            val spec = SessionSpec(Path.of(task.worktreePath), clientFileOps = null) // TODO(M2): document-routed fs for main checkout
+            tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, "Starting ${adapter.displayName}"))
+            // Only resume a session that belongs to this agent; after switching agents, start fresh.
+            val lastAgent = chat.state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
+            val resumeId = if (fresh || lastAgent != adapter.id) null else task.sessionIds.lastOrNull()
+            val session = try {
+                if (resumeId != null) {
+                    try {
+                        adapter.resume(spec, resumeId, scope)
+                    } catch (e: Exception) {
+                        LOG.info("Resume of $resumeId failed, starting a new session", e)
+                        chat.accept(AgentEvent.Note("Couldn't resume the previous session (${e.message}); starting a new one."))
+                        adapter.start(spec, scope)
+                    }
+                } else adapter.start(spec, scope)
+            } catch (e: Exception) {
+                LOG.warn("Agent failed to start", e)
+                chat.accept(AgentEvent.Error("${adapter.displayName} failed to start: ${e.message}", recoverable = false))
+                chat.publishStatus(null)
+                return@withLock null
+            }
+            chat.session = session
+            chat.collector = scope.launch { session.events.collect { chat.accept(it) } }
+            session
+        }
+    }
+
+    /** DESIGN §3.8 editor safety: save open documents and add a Local History label before each turn. */
+    private suspend fun beforeMainCheckoutTurn(task: TaskRecord, chat: TaskChat) = withContext(Dispatchers.EDT) {
+        FileDocumentManager.getInstance().saveAllDocuments()
+        val turn = chat.state.value.items.count { it is ChatItem.UserMsg } + 1
+        LocalHistory.getInstance().putSystemLabel(project, "Fart: before ${task.name} turn $turn")
+    }
+
+    /** Keep IntelliJ's view (git status, open editors) current after the agent edits files (DESIGN §4.2.1). */
+    private fun refreshFiles(taskId: String, s: ChatState, toolCallId: String) {
+        val card = s.items.filterIsInstance<ChatItem.ToolCard>().firstOrNull { it.id == toolCallId } ?: return
+        if (card.kind !in setOf("edit", "delete", "move", "execute")) return
+        val paths = (card.locations + card.diffs.map { it.path }).distinct().map { Path.of(it) }.ifEmpty {
+            // A shell command can touch anything: refresh the task's working directory.
+            listOfNotNull(tasks.model.value.task(taskId)?.worktreePath?.let { Path.of(it) })
+        }
+        LocalFileSystem.getInstance().refreshNioFiles(paths, true, true, null)
+    }
+
+    companion object {
+        private val LOG = logger<SessionManager>()
+        fun getInstance(project: Project): SessionManager = project.getService(SessionManager::class.java)
+    }
+}

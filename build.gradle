@@ -3,6 +3,7 @@ import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 plugins {
     id 'org.jetbrains.kotlin.jvm' version '2.4.21'
     id 'org.jetbrains.kotlin.plugin.serialization' version '2.4.21'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.4.21'
     id 'org.jetbrains.intellij.platform' version '2.20.1'
 }
 
@@ -23,6 +24,13 @@ dependencies {
         bundledPlugin 'org.jetbrains.plugins.terminal'
         bundledPlugin 'com.intellij.modules.json'
         bundledModule 'intellij.json.backend'
+        // Chat transcript UI (DESIGN §6.3): platform-bundled Compose + Jewel, never a shipped runtime.
+        composeUI()
+        bundledModule 'intellij.platform.jewel.markdown.core'
+        bundledModule 'intellij.platform.jewel.markdown.ideLafBridgeStyling'
+        bundledModule 'intellij.platform.jewel.markdown.extensions.gfmTables'
+        bundledModule 'intellij.platform.jewel.markdown.extensions.gfmStrikethrough'
+        bundledModule 'intellij.platform.jewel.markdown.extensions.autolink'
         testFramework TestFrameworkType.Platform.INSTANCE
     }
     // kotlinx.serialization runtime is provided by the platform; only compile against it.
@@ -37,6 +45,13 @@ kotlin {
 }
 
 intellijPlatform {
+    // `./gradlew verifyPlugin` checks every class we use resolves through the modules plugin.xml declares —
+    // the runtime class-loading gap unit tests can't see (their classpath is flat).
+    pluginVerification {
+        ides {
+            create(org.jetbrains.intellij.platform.gradle.IntelliJPlatformType.IntellijIdea, providers.gradleProperty('platformVersion'))
+        }
+    }
     pluginConfiguration {
         id = 'dev.fart'
         name = 'Fart'
@@ -50,4 +65,13 @@ intellijPlatform {
 
 test {
     useJUnit()
+    // Opt-in live test against the real agent: -Dfart.liveAgent=true
+    systemProperty 'fart.liveAgent', System.getProperty('fart.liveAgent', 'false')
+}
+
+// The sandbox IDE (runIde) gets a bounded heap so it can run next to your own IDE.
+tasks.named('runIde') {
+    maxHeapSize = '2g'
+    // Dev-only smoke check: ./gradlew runIde -Dfart.debug.openFirstChat=true
+    systemProperty 'fart.debug.openFirstChat', System.getProperty('fart.debug.openFirstChat', 'false')
 }
