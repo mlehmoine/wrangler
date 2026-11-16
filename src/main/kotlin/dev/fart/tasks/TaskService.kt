@@ -52,6 +52,8 @@ data class CreateTaskRequest(
     val worktreePath: Path?,
     val folderId: String?,
     val agentId: String? = null,
+    /** Set to adopt this worktree as-is instead of creating one (DESIGN §3.4); [worktreePath] is its path. */
+    val existingWorktree: WorktreeInfo? = null,
 )
 
 @Service(Service.Level.PROJECT)
@@ -112,7 +114,13 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
         val isMain = req.worktreePath == null
         if (isMain) check(_model.value.mainCheckoutHolder == null) { "Another task is using the main checkout" }
 
-        if (isMain) {
+        val existing = req.existingWorktree
+        if (existing != null) {
+            // Re-check: the worktree may have been removed or adopted since the dialog opened.
+            val current = unmanagedWorktrees(repo).firstOrNull { normalize(it.path) == normalize(existing.path) }
+                ?: throw IllegalStateException("${existing.path} is no longer an unmanaged worktree of this repository.")
+            check(!current.prunable) { "${existing.path} is missing on disk (git reports it as prunable)." }
+        } else if (isMain) {
             if (req.createBranch) GitCli().run(repo, "switch", "-c", req.branch).orThrow()
         } else {
             ops.fetchBaseIfRemote(repo, req.baseBranch)
@@ -141,9 +149,11 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
             folderId = req.folderId
             agentId = req.agentId
             mainCheckout = isMain
+            adopted = existing != null
             lastUpdated = System.currentTimeMillis()
             lastRead = lastUpdated
             taskNumber = if (isMain) 0 else TaskNumbers.next(state.tasks.filter { !it.mainCheckout }.map { it.taskNumber })
+            // Adopted worktrees never ran setup under Fart, so teardown won't run for them either (§3.7).
             setup = if (isMain) SetupState.SKIPPED else SetupState.NONE
         }
         mutate {
@@ -265,10 +275,18 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
                 ops.aheadBehind(repo, task.branch, task.baseBranch) else null
             gitInfo[task.id] = TaskGitInfo(status, ab, warnings)
         }
+        val unmanaged = unmanaged(repo, worktrees, tasks)
+        _model.update { it.copy(git = gitInfo, unmanaged = unmanaged) }
+    }
+
+    /** Worktrees of [repo] that no task (archived included) tracks, excluding the main checkout. Fresh from git. */
+    suspend fun unmanagedWorktrees(repo: Path): List<WorktreeInfo> =
+        unmanaged(repo, ops.listWorktrees(repo), synchronized(this) { state.tasks.map { it.copy() } })
+
+    private fun unmanaged(repo: Path, worktrees: List<WorktreeInfo>, tasks: List<TaskRecord>): List<WorktreeInfo> {
         val tracked = tasks.map { normalize(it.worktreePath) }.toSet()
         val repoNorm = normalize(repo.toString())
-        val unmanaged = worktrees.filter { !it.bare && normalize(it.path) !in tracked && normalize(it.path) != repoNorm }
-        _model.update { it.copy(git = gitInfo, unmanaged = unmanaged) }
+        return worktrees.filter { !it.bare && normalize(it.path) !in tracked && normalize(it.path) != repoNorm }
     }
 
     // ---- Internals -----------------------------------------------------------------------

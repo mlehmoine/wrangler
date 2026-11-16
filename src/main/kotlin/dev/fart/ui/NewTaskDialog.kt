@@ -17,10 +17,12 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBRadioButton
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.UIUtil
 import dev.fart.git.BranchCheck
 import dev.fart.git.BranchTemplate
+import dev.fart.git.WorktreeInfo
 import dev.fart.git.WorktreePaths
 import dev.fart.setup.FartConfig
 import dev.fart.setup.SetupService
@@ -64,6 +66,10 @@ internal class NewTaskContext(
     /** (id, display name) of every available agent, built-in first. */
     val agents: List<Pair<String, String>> = emptyList(),
     val lastAgentId: String? = null,
+    /** Worktrees of this repo that no task tracks yet; offered under "Existing worktree" (DESIGN §3.4). */
+    val unmanaged: List<WorktreeInfo> = emptyList(),
+    /** True when a setup script is configured, so adopting can offer to run it. */
+    val hasSetupScript: Boolean = false,
 )
 
 class NewTaskDialog internal constructor(
@@ -80,6 +86,11 @@ class NewTaskDialog internal constructor(
     internal val useExisting = JBCheckBox("Use existing branch")
     private val inWorktree = JBRadioButton("New worktree", true)
     internal val inMain = JBRadioButton("Main checkout")
+    internal val inExisting = JBRadioButton("Existing worktree")
+    internal val existingCombo = ComboBox(ctx.unmanaged.toTypedArray()).apply {
+        renderer = textListCellRenderer { wt -> wt?.let { "${it.branch ?: "(detached)"} — ${it.path}" } ?: "" }
+    }
+    internal val runSetupForExisting = JBCheckBox("Run the setup script in it now")
     private val mainNote = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
     private val mainNewBranch = JBCheckBox("Create and check out a new branch")
     private val baseCombo = ComboBox((listOf(ctx.defaultBase) + ctx.localBranches + ctx.remoteBranches).distinct().toTypedArray()).apply { isEditable = true }
@@ -93,12 +104,18 @@ class NewTaskDialog internal constructor(
     private var branchEdited = false
     private var worktreeEdited = false
     private var updating = false
+    private lateinit var newWorktreeRow: Row
+    private lateinit var existingRows: List<Row>
     private var naming = TaskNaming.derive("", null)
 
     init {
         title = "New Fart Task"
         setOKButtonText("Create Task")
-        ButtonGroup().apply { add(inWorktree); add(inMain) }
+        ButtonGroup().apply { add(inWorktree); add(inMain); add(inExisting) }
+        if (ctx.unmanaged.isEmpty()) {
+            inExisting.isEnabled = false
+            inExisting.toolTipText = "Every worktree of this repository already belongs to a task."
+        }
         folderCombo.renderer = textListCellRenderer { it?.name ?: "(none)" }
         folderCombo.selectedItem = ctx.folders.firstOrNull { it.id == initialFolderId }
 
@@ -123,7 +140,8 @@ class NewTaskDialog internal constructor(
         nameField.document.addDocumentListener(onChange { if (!updating) nameEdited = true })
         branchField.document.addDocumentListener(onChange { if (!updating) branchEdited = true; checkBranch() })
         worktreeField.document.addDocumentListener(onChange { if (!updating) worktreeEdited = true })
-        listOf(inWorktree, inMain, mainNewBranch, useExisting).forEach { it.addActionListener { updateEnablement(); checkBranch() } }
+        listOf(inWorktree, inMain, inExisting, mainNewBranch, useExisting).forEach { it.addActionListener { updateEnablement(); checkBranch() } }
+        existingCombo.addActionListener { updateEnablement(); checkBranch() }
         init()
         recompute()
     }
@@ -136,14 +154,18 @@ class NewTaskDialog internal constructor(
         row("Name:") { cell(nameField).align(AlignX.FILL) }
         // Radios go in a plain panel: the DSL rejects bare radio cells outside buttonsGroup{}, and we manage the ButtonGroup ourselves.
         row("Run in:") {
-            cell(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(inWorktree); add(Box.createHorizontalStrut(12)); add(inMain) })
+            cell(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(inWorktree); add(Box.createHorizontalStrut(12)); add(inMain); add(Box.createHorizontalStrut(12)); add(inExisting) })
             cell(mainNote)
         }
         if (!ctx.hasCommits) row("") { comment("This repository has no commits yet, so only Main checkout is available until you make a first commit.") }
         row("") { cell(mainNewBranch) }
         row("Branch:") { cell(branchField).align(AlignX.FILL) }
         row("") { cell(branchNote); cell(useExisting) }
-        row("Worktree:") { cell(worktreeField).align(AlignX.FILL) }
+        newWorktreeRow = row("Worktree:") { cell(worktreeField).align(AlignX.FILL) }
+        existingRows = listOf(
+            row("Worktree:") { cell(existingCombo).align(AlignX.FILL) },
+            row("") { cell(runSetupForExisting) }.visible(ctx.hasSetupScript),
+        )
         collapsibleGroup("Options") {
             row("Base branch:") { cell(baseCombo).align(AlignX.FILL) }
             row("Agent:") { cell(agentCombo) }
@@ -172,21 +194,40 @@ class NewTaskDialog internal constructor(
     private fun derivedBranch() = if (naming.slug.isEmpty()) "" else BranchTemplate.render(ctx.template, naming, ctx.userName)
 
     private fun isMain() = inMain.isSelected
+    private fun isExisting() = inExisting.isSelected
+    private fun selectedExisting() = existingCombo.selectedItem as? WorktreeInfo
 
     private fun updateEnablement() {
         val main = isMain()
+        val existing = isExisting()
         mainNewBranch.isVisible = main
+        if (::newWorktreeRow.isInitialized) {
+            newWorktreeRow.visible(!existing)
+            existingRows[0].visible(existing)
+            existingRows[1].visible(existing && ctx.hasSetupScript)
+        }
         worktreeField.isEnabled = !main
         baseCombo.isEnabled = !main
-        branchField.isEnabled = !main || mainNewBranch.isSelected
-        if (main && !mainNewBranch.isSelected) {
+        branchField.isEnabled = !existing && (!main || mainNewBranch.isSelected)
+        if (existing) {
+            val wt = selectedExisting()
+            updating = true
+            branchField.text = wt?.branch.orEmpty()
+            // With no task text, name the task after the worktree, as adopting from the tree does.
+            if (!nameEdited && taskField.text.isBlank()) nameField.text = wt?.let(::defaultName).orEmpty()
+            updating = false
+        } else if (main && !mainNewBranch.isSelected) {
             updating = true; branchField.text = ctx.currentBranch.orEmpty(); updating = false
-        } else if (main || branchField.text == ctx.currentBranch && !branchEdited) {
+        } else if (main || !branchEdited) {
             updating = true; branchField.text = derivedBranch(); updating = false
         }
+        if (!existing && !nameEdited && taskField.text.isBlank()) { updating = true; nameField.text = naming.name; updating = false }
     }
 
+    private fun defaultName(wt: WorktreeInfo) = wt.branch ?: Path.of(wt.path).fileName.toString()
+
     private fun branchCheck(): BranchCheck? {
+        if (isExisting()) return null
         if (isMain() && !mainNewBranch.isSelected) return null
         val b = branchField.text.trim()
         if (b.isEmpty()) return null
@@ -214,6 +255,12 @@ class NewTaskDialog internal constructor(
 
     public override fun doValidate(): ValidationInfo? {
         if (nameField.text.isBlank()) return ValidationInfo("Enter a task name", taskField)
+        if (isExisting()) {
+            val wt = selectedExisting() ?: return ValidationInfo("Choose a worktree", existingCombo)
+            if (wt.prunable || !java.nio.file.Files.isDirectory(Path.of(wt.path)))
+                return ValidationInfo("That worktree's directory is missing", existingCombo)
+            return null
+        }
         val check = branchCheck()
         if (isMain() && !mainNewBranch.isSelected && ctx.currentBranch == null)
             return ValidationInfo("The main checkout has a detached HEAD", inMain)
@@ -234,6 +281,19 @@ class NewTaskDialog internal constructor(
     }
 
     fun request(): CreateTaskRequest {
+        if (isExisting()) {
+            val wt = selectedExisting()!!
+            return CreateTaskRequest(
+                naming = naming.copy(name = nameField.text.trim(), slug = naming.slug.ifEmpty { dev.fart.tasks.Slug.of(Path.of(wt.path).fileName.toString()) }),
+                branch = wt.branch.orEmpty(),
+                createBranch = false,
+                baseBranch = (baseCombo.editor.item as? String ?: ctx.defaultBase).trim(),
+                worktreePath = Path.of(wt.path),
+                folderId = (folderCombo.selectedItem as? FolderRecord)?.id,
+                agentId = (agentCombo.selectedItem as? Pair<*, *>)?.first as? String,
+                existingWorktree = wt,
+            )
+        }
         val main = isMain()
         val existing = useExisting.isSelected
         val branch = branchField.text.trim()
@@ -278,6 +338,8 @@ class NewTaskDialog internal constructor(
                     folders = model.folders,
                     agents = dev.fart.agents.AgentRegistry.all().map { it.id to it.displayName },
                     lastAgentId = service.settings().lastAgentId,
+                    unmanaged = runCatching { service.unmanagedWorktrees(repo) }.getOrDefault(emptyList()).filter { !it.prunable },
+                    hasSetupScript = service.setupCommand(config) != null,
                 )
             }
             if (ctx == null) {
@@ -304,7 +366,10 @@ class NewTaskDialog internal constructor(
                 }
                 // DESIGN §3.1 step 4 / §3.7: open the chat; start the agent only once setup succeeded.
                 withContext(Dispatchers.EDT) { ChatFiles.getInstance(project).open(task) }
-                val setupOk = SetupService.getInstance(project).runSetup(task)
+                val adopted = req.existingWorktree != null
+                // Adopted worktrees were set up outside Fart; only run setup when asked (DESIGN §3.7).
+                val setupOk = if (adopted && !dialog.runSetupForExisting.isSelected) true
+                    else SetupService.getInstance(project).runSetup(task)
                 val sessions = SessionManager.getInstance(project)
                 if (setupOk) sessions.start(task.id)
                 else sessions.chat(task.id).accept(dev.fart.agents.AgentEvent.Note(

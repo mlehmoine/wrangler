@@ -2,6 +2,7 @@ package dev.fart
 
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import dev.fart.git.WorktreeInfo
 import dev.fart.setup.FartConfig
 import dev.fart.tasks.TaskRecord
 import dev.fart.ui.NewTaskContext
@@ -10,15 +11,16 @@ import java.nio.file.Files
 
 /** Builds the real dialog headlessly so UI DSL misuse fails in tests, not in the IDE. */
 class NewTaskDialogTest : BasePlatformTestCase() {
-    private fun dialog(mainHolder: TaskRecord? = null, hasCommits: Boolean = true): NewTaskDialog {
-        val tmp = Files.createTempDirectory("fart-dialog")
+    private val tmp = Files.createTempDirectory("fart-dialog")
+
+    private fun dialog(mainHolder: TaskRecord? = null, hasCommits: Boolean = true, unmanaged: List<WorktreeInfo> = emptyList()): NewTaskDialog {
         val ctx = NewTaskContext(
             repo = tmp.resolve("myrepo"), config = FartConfig.EMPTY, template = "{user}/{slug}",
             userName = "Jane Doe", defaultBase = "main", currentBranch = "main",
             localBranches = listOf("main", "jane-doe/taken"), remoteBranches = listOf("origin/main"),
             mainDirty = false, hasCommits = hasCommits, mainHolder = mainHolder,
             worktreeRoot = tmp.resolve("myrepo.fart"), usedFallbackRoot = false,
-            takenPaths = emptySet(), folders = emptyList(),
+            takenPaths = emptySet(), folders = emptyList(), unmanaged = unmanaged,
         )
         return NewTaskDialog(project, ctx, null).also { Disposer.register(testRootDisposable, it.disposable) }
     }
@@ -50,5 +52,29 @@ class NewTaskDialogTest : BasePlatformTestCase() {
     fun testMainCheckoutDisabledWhileHeld() {
         val holder = TaskRecord().apply { id = "t_1"; name = "ENG-131 Add CSV export"; mainCheckout = true }
         assertFalse(dialog(holder).inMain.isEnabled)
+    }
+
+    fun testExistingWorktreeDisabledWhenNoneUnmanaged() {
+        assertFalse(dialog().inExisting.isEnabled)
+    }
+
+    fun testAdoptsExistingWorktree() {
+        val dir = Files.createDirectories(tmp.resolve("old-feature"))
+        val wt = WorktreeInfo(path = dir.toString(), head = "abc123", branch = "jane/old-feature")
+        val d = dialog(unmanaged = listOf(wt))
+        d.inExisting.doClick()
+        assertEquals("jane/old-feature", d.branchField.text)
+        assertFalse(d.branchField.isEnabled)
+        assertNull(d.doValidate())   // name defaults to the branch
+        val req = d.request()
+        assertEquals(wt, req.existingWorktree)
+        assertEquals(dir, req.worktreePath)
+        assertEquals("jane/old-feature", req.naming.name)
+        assertFalse(req.createBranch)
+        assertEquals("old-feature", req.naming.slug)
+
+        d.taskField.text = "ENG-9 Finish the old feature"
+        assertEquals("jane/old-feature", d.branchField.text)   // typing never renames an existing branch
+        assertEquals("ENG-9 Finish the old feature", d.request().naming.name)
     }
 }
