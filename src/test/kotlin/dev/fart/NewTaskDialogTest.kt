@@ -37,7 +37,9 @@ class NewTaskDialogTest : BasePlatformTestCase() {
         val d = dialog()
         d.taskField.text = "Taken"
         assertEquals("jane-doe/taken", d.branchField.text)
-        assertNotNull(d.doValidate())
+        val error = d.doValidate()
+        assertNotNull(error)
+        assertTrue("Create must stay enabled so fixing the input can succeed", error!!.okEnabled)
         d.useExisting.isSelected = true
         assertNull(d.doValidate())
     }

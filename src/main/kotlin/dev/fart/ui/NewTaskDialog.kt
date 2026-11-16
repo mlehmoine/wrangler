@@ -253,7 +253,25 @@ class NewTaskDialog internal constructor(
 
     private fun suffixed() = BranchCheck.suffixed(branchField.text.trim(), ctx.localBranches, ctx.remoteBranches)
 
-    public override fun doValidate(): ValidationInfo? {
+    /**
+     * By default a failed Create disables the button and nothing re-validates, so the error sticks even
+     * after it's fixed (e.g. ticking "Use existing branch"). Keep Create enabled, and once an error has
+     * been shown, validate continuously so it clears as soon as the input is fixed.
+     */
+    public override fun doValidate(): ValidationInfo? = validateInputs()?.withOKEnabled()
+
+    private var trackingValidation = false
+
+    override fun doValidateAll(): List<ValidationInfo> {
+        val errors = super.doValidateAll()
+        if (errors.isNotEmpty() && !trackingValidation) {
+            trackingValidation = true
+            javax.swing.SwingUtilities.invokeLater { if (!isDisposed) initValidation() }
+        }
+        return errors
+    }
+
+    private fun validateInputs(): ValidationInfo? {
         if (nameField.text.isBlank()) return ValidationInfo("Enter a task name", taskField)
         if (isExisting()) {
             val wt = selectedExisting() ?: return ValidationInfo("Choose a worktree", existingCombo)
