@@ -74,3 +74,47 @@ class ParsersTest {
         )
     }
 }
+
+class RepoScopingTest {
+    private fun task(id: String, path: String, archived: Boolean = false) =
+        dev.fart.tasks.TaskRecord().apply { this.id = id; name = id; worktreePath = path; this.archived = archived }
+
+    @org.junit.Test fun worktreeWindowListsOnlyItsTask() {
+        val model = dev.fart.tasks.FartModel(
+            tasks = listOf(task("a", "/r/wt-a"), task("b", "/r/wt-b"), task("m", "/r")),
+            folders = listOf(dev.fart.tasks.FolderRecord().apply { id = "f"; name = "F" }),
+            unmanaged = listOf(dev.fart.git.WorktreeInfo("/r/other", null, "other")),
+        )
+        val items = dev.fart.ui.TaskTreeModel.build(model, dev.fart.ui.TaskFilter.ACTIVE, "/r/wt-b")
+        kotlin.test.assertEquals(listOf("b"), items.map { (it as dev.fart.ui.TreeItem.Task).task.id })
+    }
+
+    @org.junit.Test fun untrackedWorktreeWindowOffersOnlyItself() {
+        val model = dev.fart.tasks.FartModel(
+            tasks = listOf(task("a", "/r/wt-a")),
+            unmanaged = listOf(dev.fart.git.WorktreeInfo("/r/mine", null, "mine"), dev.fart.git.WorktreeInfo("/r/other", null, "other")),
+        )
+        val items = dev.fart.ui.TaskTreeModel.build(model, dev.fart.ui.TaskFilter.ACTIVE, "/r/mine")
+        val group = items.single() as dev.fart.ui.TreeItem.Unmanaged
+        kotlin.test.assertEquals(listOf("/r/mine"), group.worktrees.map { it.path })
+    }
+
+    @org.junit.Test fun repoStateRoundTripsThroughXml() {
+        val state = dev.fart.repo.FartReposState().apply {
+            repos += dev.fart.repo.RepoEntry().apply {
+                key = "/r"
+                state.tasks += task("t_1", "/r/wt-a")
+                state.folders += dev.fart.tasks.FolderRecord().apply { id = "f"; name = "Folder" }
+                state.lastAgentId = "claude-code"
+            }
+        }
+        val xml = com.intellij.util.xmlb.XmlSerializer.serialize(state)
+        val back = com.intellij.util.xmlb.XmlSerializer.deserialize(xml, dev.fart.repo.FartReposState::class.java)
+        val entry = back.repos.single()
+        kotlin.test.assertEquals("/r", entry.key)
+        kotlin.test.assertEquals(listOf("t_1"), entry.state.tasks.map { it.id })
+        kotlin.test.assertEquals("/r/wt-a", entry.state.tasks.single().worktreePath)
+        kotlin.test.assertEquals("Folder", entry.state.folders.single().name)
+        kotlin.test.assertEquals("claude-code", entry.state.lastAgentId)
+    }
+}

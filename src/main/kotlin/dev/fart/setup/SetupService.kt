@@ -4,12 +4,12 @@ import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import dev.fart.tasks.SetupState
 import dev.fart.tasks.TaskRecord
-import dev.fart.tasks.TaskService
+import dev.fart.repo.FartProject
+import dev.fart.repo.RepoContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
@@ -22,9 +22,8 @@ import java.nio.file.StandardOpenOption
  *
  * TODO(M2): stream output into a Setup/Teardown card at the top of the task's chat.
  */
-@Service(Service.Level.PROJECT)
-class SetupService(private val project: Project) {
-    private val tasks get() = TaskService.getInstance(project)
+class SetupService internal constructor(private val ctx: RepoContext) {
+    private val tasks get() = ctx.tasks
 
     fun logFile(task: TaskRecord, event: ScriptContext.Event): Path = tasks.taskDir(task.id).resolve("${event.value}.log")
 
@@ -36,7 +35,7 @@ class SetupService(private val project: Project) {
             tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
             return true
         }
-        if (!mayRun(command)) {
+        if (!mayRun(command, task)) {
             tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
             return true
         }
@@ -58,7 +57,7 @@ class SetupService(private val project: Project) {
         if (task.mainCheckout || task.setup !in setOf(SetupState.OK, SetupState.FAILED)) return null
         val repo = tasks.repoRoot() ?: return -1
         val command = tasks.teardownCommand(tasks.config(repo)) ?: return null
-        if (!mayRun(command)) return -1
+        if (!mayRun(command, task)) return -1
         val result = run(task, command, ScriptContext.Event.TEARDOWN, repo)
         return if (result.success) null else (result.exitCode ?: -1)
     }
@@ -90,7 +89,8 @@ class SetupService(private val project: Project) {
     }
 
     /** Trusted project + explicit approval of this exact command (re-asked when it changes). */
-    private suspend fun mayRun(command: ScriptCommand): Boolean {
+    private suspend fun mayRun(command: ScriptCommand, task: TaskRecord): Boolean {
+        val project = ctx.projectFor(task.worktreePath) ?: return false
         if (!TrustedProjects.isProjectTrusted(project)) return false
         val key = command.argv.joinToString("\u0000")
         val state = tasks.settings()
@@ -116,10 +116,10 @@ class SetupService(private val project: Project) {
 
     private fun notify(task: TaskRecord, text: String) {
         NotificationGroupManager.getInstance().getNotificationGroup("Fart")
-            .createNotification(text, NotificationType.WARNING).notify(project)
+            .createNotification(text, NotificationType.WARNING).notify(ctx.projectFor(task.worktreePath))
     }
 
     companion object {
-        fun getInstance(project: Project): SetupService = project.getService(SetupService::class.java)
+        fun getInstance(project: Project): SetupService = FartProject.getInstance(project).context.setup
     }
 }

@@ -70,6 +70,8 @@ internal class NewTaskContext(
     val unmanaged: List<WorktreeInfo> = emptyList(),
     /** True when a setup script is configured, so adopting can offer to run it. */
     val hasSetupScript: Boolean = false,
+    /** In a window opened on a worktree no task tracks yet: preselect adopting it. */
+    val preferredExisting: String? = null,
 )
 
 class NewTaskDialog internal constructor(
@@ -115,6 +117,12 @@ class NewTaskDialog internal constructor(
         if (ctx.unmanaged.isEmpty()) {
             inExisting.isEnabled = false
             inExisting.toolTipText = "Every worktree of this repository already belongs to a task."
+        }
+        ctx.preferredExisting?.let { path ->
+            ctx.unmanaged.firstOrNull { dev.fart.repo.RepoLocator.samePath(it.path, path) }?.let { wt ->
+                existingCombo.selectedItem = wt
+                inExisting.isSelected = true
+            }
         }
         folderCombo.renderer = textListCellRenderer { it?.name ?: "(none)" }
         folderCombo.selectedItem = ctx.folders.firstOrNull { it.id == initialFolderId }
@@ -358,6 +366,7 @@ class NewTaskDialog internal constructor(
                     lastAgentId = service.settings().lastAgentId,
                     unmanaged = runCatching { service.unmanagedWorktrees(repo) }.getOrDefault(emptyList()).filter { !it.prunable },
                     hasSetupScript = service.setupCommand(config) != null,
+                    preferredExisting = dev.fart.repo.FartProject.getInstance(project).scopedWorktree,
                 )
             }
             if (ctx == null) {

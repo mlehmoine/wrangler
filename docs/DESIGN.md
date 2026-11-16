@@ -729,8 +729,17 @@ button — tool window toolbar, context menu, and chat header — that:
 1. Focuses the worktree's project window if it's already open.
 2. Otherwise opens the worktree directory as a project in a **new window** (the
    platform's normal open-project path, so Gradle/Maven/npm import works as usual).
-3. Leaves the task's chat in the primary project; the worktree window is for diffs,
-   debugging, and running — with standard IntelliJ features.
+3. Makes the task's chat available in that window too. Tasks and agent sessions belong to
+   the **repository**, not to a window: the main checkout's window and every worktree window
+   of the repository share them, so the chat can be opened and continued from either, and
+   an agent keeps running if the primary window closes. Agents stop when the last window
+   of the repository closes (they resume on the next message).
+4. In a worktree window the Fart tool window lists **only that worktree's task** — no
+   folders, filters, or unmanaged-worktree list. If no task tracks the worktree yet, it is
+   listed as unmanaged, and New Task preselects adopting it (§3.4).
+
+The repository is found by reading `.git` directly (a worktree's `.git` file → its
+`commondir` → the main checkout), so no git process runs on the UI thread.
 
 If a project wants freshly opened worktrees to be immediately runnable, its setup script
 can copy `.idea/runConfigurations` or other IDE files (§3.7). The first open of a
@@ -742,13 +751,15 @@ worktree still indexes it; that cost is only paid for worktrees you actually ope
 
 - **Team config** (committed): `.fart.json` at repo root — branch template, base branch,
   setup/teardown script paths (§3.7).
-- **Project-level** (`.idea/fart.xml`, not shared): tasks (id, name, slug, ticket,
-  worktree path, branch, base ref, folder, agent id, session ids, archived flag,
-  last-updated, last-read, task number, task info from setup, notes), folders,
-  personal script overrides.
+- **Per repository** (app-level `fart.xml` in the IDE config, one entry per main checkout,
+  not shared): tasks (id, name, slug, ticket, worktree path, branch, base ref, folder,
+  agent id, session ids, archived flag, last-updated, last-read, task number, task info
+  from setup, notes), folders, personal script overrides. Per repository rather than per
+  project so worktree windows share them (§6.4). Earlier versions kept this in the
+  project's `.idea/fart.xml`; it is migrated on first open.
 - **App-level**: worktree root, agent CLI
   paths and arguments, Linear API key (in IntelliJ's password safe), notification prefs.
-- **Event logs**: `<system cache>/fart/<project-hash>/<session-id>.jsonl`.
+- **Event logs**: `<system cache>/fart/repo-<repo-hash>/sessions/<session-id>.jsonl`.
 
 ---
 

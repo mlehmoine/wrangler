@@ -44,6 +44,8 @@ import javax.swing.tree.TreeSelectionModel
 class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleToolWindowPanel(true, true), UiDataProvider {
     private val service = TaskService.getInstance(project)
     private val view = FartViewState.getInstance(project)
+    /** Set in a window opened on a linked worktree: only its task is shown. */
+    private val scopedWorktree = dev.fart.repo.FartProject.getInstance(project).scopedWorktree
     private val root = DefaultMutableTreeNode()
     private val treeModel = DefaultTreeModel(root)
     private var fartModel = FartModel()
@@ -88,7 +90,8 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
         setToolbar(toolbar.component)
         setContent(ScrollPaneFactory.createScrollPane(tree, true))
 
-        val uiScope = service.scope.childScope()
+        // The window's scope, not the repository's: this panel dies with its window.
+        val uiScope = dev.fart.repo.FartProject.getInstance(project).scope.childScope()
         uiScope.launch(Dispatchers.EDT) {
             service.model.combine(view.filter) { m, f -> m to f }.collect { (m, f) -> rebuild(m, f) }
         }
@@ -115,7 +118,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
         rebuilding = true
         try {
             root.removeAllChildren()
-            for (item in TaskTreeModel.build(m, filter)) {
+            for (item in TaskTreeModel.build(m, filter, scopedWorktree)) {
                 val node = DefaultMutableTreeNode(item)
                 when (item) {
                     is TreeItem.Folder -> item.tasks.forEach { node.add(DefaultMutableTreeNode(TreeItem.Task(it))) }

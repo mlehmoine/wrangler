@@ -166,7 +166,13 @@ class RefreshAction : DumbAwareAction() {
     }
 }
 
+/** A window opened on a worktree lists only that worktree's task, so folders and filters don't apply there. */
+private fun inWorktreeWindow(e: AnActionEvent) = e.project?.let { dev.fart.repo.FartProject.getInstance(it).scopedWorktree } != null
+
 class FilterGroup : DefaultActionGroup() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun update(e: AnActionEvent) { e.presentation.isVisible = !inWorktreeWindow(e) }
+
     init {
         TaskFilter.entries.forEach { f ->
             add(object : ToggleAction(f.name.lowercase().replaceFirstChar { it.uppercase() }) {
@@ -184,6 +190,7 @@ class FilterGroup : DefaultActionGroup() {
 
 class NewFolderAction : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = !inWorktreeWindow(e) }
     override fun actionPerformed(e: AnActionEvent) {
         val name = Messages.showInputDialog(e.project, "Folder name:", "New Folder", null)
         if (!name.isNullOrBlank()) TaskService.getInstance(e.project!!).createFolder(name)

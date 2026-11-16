@@ -42,5 +42,9 @@ class ChatFiles(private val project: Project) {
 
     companion object {
         fun getInstance(project: Project): ChatFiles = project.getService(ChatFiles::class.java)
+
+        /** A task's chat can be open in several windows of its repository (main checkout and worktree). */
+        fun closeEverywhere(taskId: String) = com.intellij.openapi.project.ProjectManager.getInstance().openProjects
+            .filter { !it.isDisposed }.forEach { getInstance(it).close(taskId) }
     }
 }

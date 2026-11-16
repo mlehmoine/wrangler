@@ -15,7 +15,7 @@ class ChatEditorTest : BasePlatformTestCase() {
     fun testEditorBuildsAndShowsEvents() {
         val service = TaskService.getInstance(project)
         val task = TaskRecord().apply { id = "t_chat"; name = "Chat test"; worktreePath = myFixture.tempDirPath; branch = "main" }
-        service.loadState(service.state.also { it.tasks += task })
+        service.importLegacy(dev.fart.tasks.FartState().also { it.tasks += task })
         val file = ChatFiles.getInstance(project).file(task)
         assertTrue(ChatEditorProvider().accept(project, file))
         val editor = ChatEditorProvider().createEditor(project, file) as ChatEditor

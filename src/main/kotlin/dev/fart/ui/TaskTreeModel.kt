@@ -1,6 +1,7 @@
 package dev.fart.ui
 
 import dev.fart.git.WorktreeInfo
+import dev.fart.repo.RepoLocator
 import dev.fart.tasks.FartModel
 import dev.fart.tasks.FolderRecord
 import dev.fart.tasks.TaskRecord
@@ -17,12 +18,21 @@ object TaskTreeModel {
     /**
      * Folders in manual order first (empty ones stay visible), then ungrouped tasks; tasks sorted by recency.
      * In *Archived*, only folders that contain archived tasks are shown.
+     *
+     * With [scopedWorktree] (a window opened on a linked worktree) only that worktree's task is listed, flat;
+     * if no task tracks the worktree yet, the worktree itself is listed as unmanaged so it can be adopted.
      */
-    fun build(model: FartModel, filter: TaskFilter): List<TreeItem> {
+    fun build(model: FartModel, filter: TaskFilter, scopedWorktree: String? = null): List<TreeItem> {
         fun visible(t: TaskRecord) = when (filter) {
             TaskFilter.ACTIVE -> !t.archived
             TaskFilter.ARCHIVED -> t.archived
             TaskFilter.ALL -> true
+        }
+        if (scopedWorktree != null) {
+            val own = model.tasks.filter { RepoLocator.samePath(it.worktreePath, scopedWorktree) }
+            if (own.isNotEmpty()) return own.sortedBy { it.archived }.map { TreeItem.Task(it) }
+            val wt = model.unmanaged.filter { RepoLocator.samePath(it.path, scopedWorktree) }
+            return if (wt.isEmpty()) emptyList() else listOf(TreeItem.Unmanaged(wt))
         }
         val tasks = model.tasks.filter(::visible).sortedByDescending { it.lastUpdated }
         val folderIds = model.folders.map { it.id }.toSet()

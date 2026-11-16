@@ -2,14 +2,13 @@ package dev.fart.agents
 
 import com.intellij.history.LocalHistory
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.PathManager
-import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import dev.fart.agents.claude.ClaudeCodeAdapter
-import dev.fart.git.WorktreePaths
+import dev.fart.repo.FartProject
+import dev.fart.repo.RepoContext
 import dev.fart.tasks.TaskRecord
 import dev.fart.tasks.TaskService
 import dev.fart.ui.chat.ChatItem
@@ -37,14 +36,15 @@ data class AgentStatus(
 )
 
 /**
- * Owns the agent sessions of a project: at most one running session per task (DESIGN §2), the per-session
- * event logs, and the chat state each chat tab observes.
+ * Owns the agent sessions of a repository: at most one running session per task (DESIGN §2), the per-session
+ * event logs, and the chat state each chat tab observes. Shared by every window of the repository, so the
+ * main checkout's window and a worktree's window show the same live chat.
  */
-@Service(Service.Level.PROJECT)
-class SessionManager(private val project: Project, private val scope: CoroutineScope) {
-    private val tasks get() = TaskService.getInstance(project)
+class SessionManager internal constructor(private val ctx: RepoContext) {
+    private val tasks get() = ctx.tasks
+    private val scope: CoroutineScope get() = ctx.scope
     private val chats = ConcurrentHashMap<String, TaskChat>()
-    private val log = EventLog(Path.of(PathManager.getSystemPath(), "fart", WorktreePaths.shortHash(project.locationHash), "sessions"))
+    private val log = EventLog(ctx.dataDir.resolve("sessions"))
 
     inner class TaskChat(val taskId: String) {
         private val reducer = ChatReducer()
@@ -214,7 +214,7 @@ class SessionManager(private val project: Project, private val scope: CoroutineS
     private suspend fun beforeMainCheckoutTurn(task: TaskRecord, chat: TaskChat) = withContext(Dispatchers.EDT) {
         FileDocumentManager.getInstance().saveAllDocuments()
         val turn = chat.state.value.items.count { it is ChatItem.UserMsg } + 1
-        LocalHistory.getInstance().putSystemLabel(project, "Fart: before ${task.name} turn $turn")
+        ctx.projectFor(task.worktreePath)?.let { LocalHistory.getInstance().putSystemLabel(it, "Fart: before ${task.name} turn $turn") }
     }
 
     /** Keep IntelliJ's view (git status, open editors) current after the agent edits files (DESIGN §4.2.1). */
@@ -230,6 +230,6 @@ class SessionManager(private val project: Project, private val scope: CoroutineS
 
     companion object {
         private val LOG = logger<SessionManager>()
-        fun getInstance(project: Project): SessionManager = project.getService(SessionManager::class.java)
+        fun getInstance(project: Project): SessionManager = FartProject.getInstance(project).context.sessions
     }
 }

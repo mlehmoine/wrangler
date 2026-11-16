@@ -1,10 +1,5 @@
 package dev.fart.tasks
 
-import com.intellij.openapi.application.PathManager
-import com.intellij.openapi.components.PersistentStateComponent
-import com.intellij.openapi.components.Service
-import com.intellij.openapi.components.State
-import com.intellij.openapi.components.Storage
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -13,10 +8,20 @@ import dev.fart.git.BranchTemplate
 import dev.fart.git.GitCli
 import dev.fart.git.WorktreeInfo
 import dev.fart.git.WorktreeOps
-import dev.fart.git.WorktreePaths
+import dev.fart.repo.FartProject
+import dev.fart.repo.RepoContext
+import dev.fart.repo.RepoLocator
 import dev.fart.setup.FartConfig
 import dev.fart.setup.ScriptCommand
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.debounce
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,31 +61,26 @@ data class CreateTaskRequest(
     val existingWorktree: WorktreeInfo? = null,
 )
 
-@Service(Service.Level.PROJECT)
-@State(name = "Fart", storages = [Storage("fart.xml")])
-class TaskService(private val project: Project, val scope: CoroutineScope) : PersistentStateComponent<FartState> {
-    private var state = FartState()
-    private val _model = MutableStateFlow(FartModel())
+/**
+ * Tasks and folders of one repository (DESIGN §3, §6.1), shared by every window opened on it: the main
+ * checkout and its worktrees (see [RepoContext]). Persisted app-wide by [dev.fart.repo.FartRepos].
+ */
+class TaskService internal constructor(private val ctx: RepoContext) {
+    private val state: FartState = ctx.state
+    private val _model = MutableStateFlow(FartModel(repoRoot = ctx.mainRoot))
     val model: StateFlow<FartModel> = _model.asStateFlow()
+
+    /** Lives as long as any window of the repository is open. */
+    val scope: CoroutineScope get() = ctx.scope
 
     val ops = WorktreeOps(GitCli())
 
-    override fun getState(): FartState = state
-    override fun loadState(loaded: FartState) {
-        state = loaded
-        publish()
-    }
+    init { publish() }
 
     // ---- Repository & config ------------------------------------------------------------
 
-    suspend fun repoRoot(): Path? {
-        _model.value.repoRoot?.let { return it }
-        val base = project.basePath?.let(Path::of) ?: return null
-        val r = GitCli().run(base, "rev-parse", "--show-toplevel")
-        val root = if (r.ok) Path.of(r.stdout.trim()) else null
-        _model.update { it.copy(repoRoot = root) }
-        return root
-    }
+    /** The main checkout (shared by all worktrees), or null outside a git repository. */
+    fun repoRoot(): Path? = ctx.mainRoot
 
     fun config(repo: Path): FartConfig = runCatching { FartConfig.load(repo) }.getOrElse {
         LOG.warn("Ignoring invalid ${FartConfig.FILE_NAME}: ${it.message}")
@@ -104,8 +104,7 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
     fun teardownCommand(config: FartConfig): ScriptCommand? =
         state.teardownScriptOverride?.takeIf { it.isNotBlank() }?.let { ScriptCommand(listOf(it)) } ?: config.teardown
 
-    fun taskDir(taskId: String): Path =
-        Path.of(PathManager.getSystemPath(), "fart", WorktreePaths.shortHash(project.locationHash), taskId)
+    fun taskDir(taskId: String): Path = ctx.dataDir.resolve(taskId)
 
     // ---- Task lifecycle ------------------------------------------------------------------
 
@@ -243,6 +242,25 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
 
     // ---- Reconciliation & git status (DESIGN §3.4, §3.5) --------------------------------
 
+    private val refreshTicks = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val refreshing = AtomicBoolean(false)
+
+    /** Asks for a (debounced) git refresh; called on VCS events from any window of the repository. */
+    fun requestRefresh() { refreshTicks.tryEmit(Unit) }
+
+    /** Starts the debounced refresh loop and the slow poll, once per repository. */
+    @OptIn(FlowPreview::class)
+    fun startRefreshing() {
+        if (!refreshing.compareAndSet(false, true)) return
+        scope.launch { refreshTicks.debounce(500.milliseconds).collect { refreshGit() } }
+        scope.launch {
+            while (true) {
+                requestRefresh()
+                delay(1.minutes)
+            }
+        }
+    }
+
     suspend fun refreshGit() {
         val repo = repoRoot() ?: return
         val worktrees = runCatching { ops.listWorktrees(repo) }.getOrElse {
@@ -289,6 +307,31 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
         return worktrees.filter { !it.bare && normalize(it.path) !in tracked && normalize(it.path) != repoNorm }
     }
 
+    // ---- Migration from per-project storage ---------------------------------------------
+
+    /**
+     * Merges tasks that were stored per project (`.idea/fart.xml`, before tasks were shared per repository)
+     * into this repository's state. Ids already present win. Returns true if anything was imported.
+     */
+    fun importLegacy(legacy: FartState): Boolean {
+        var changed = false
+        mutate {
+            val ids = state.tasks.map { it.id }.toSet()
+            legacy.tasks.filter { it.id !in ids }.forEach { state.tasks += it.copy(); changed = true }
+            val folderIds = state.folders.map { it.id }.toSet()
+            legacy.folders.filter { it.id !in folderIds }.forEach { state.folders += it; changed = true }
+            if (state.lastFolderId == null) state.lastFolderId = legacy.lastFolderId
+            if (state.lastAgentId == null) state.lastAgentId = legacy.lastAgentId
+            if (state.branchTemplateOverride == null) state.branchTemplateOverride = legacy.branchTemplateOverride
+            if (state.userTokenOverride == null) state.userTokenOverride = legacy.userTokenOverride
+            if (state.baseBranchOverride == null) state.baseBranchOverride = legacy.baseBranchOverride
+            if (state.setupScriptOverride == null) state.setupScriptOverride = legacy.setupScriptOverride
+            if (state.teardownScriptOverride == null) state.teardownScriptOverride = legacy.teardownScriptOverride
+            state.approvedScripts += legacy.approvedScripts
+        }
+        return changed
+    }
+
     // ---- Internals -----------------------------------------------------------------------
 
     private fun mutate(block: () -> Unit) {
@@ -305,13 +348,12 @@ class TaskService(private val project: Project, val scope: CoroutineScope) : Per
         _model.update { it.copy(tasks = snapshot.first, folders = snapshot.second) }
     }
 
-    private fun normalize(p: String): String =
-        runCatching { Path.of(p).toRealPath().toString() }.getOrElse { Path.of(p).toAbsolutePath().normalize().toString() }
+    private fun normalize(p: String): String = RepoLocator.norm(p)
 
     private fun newTaskId() = "t_" + UUID.randomUUID().toString().replace("-", "").take(6)
 
     companion object {
         private val LOG = logger<TaskService>()
-        fun getInstance(project: Project): TaskService = project.getService(TaskService::class.java)
+        fun getInstance(project: Project): TaskService = FartProject.getInstance(project).context.tasks
     }
 }

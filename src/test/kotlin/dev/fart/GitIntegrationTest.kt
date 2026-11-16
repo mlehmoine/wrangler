@@ -43,6 +43,22 @@ class GitIntegrationTest {
 
     @After fun tearDown() { tmp.toFile().deleteRecursively() }
 
+    @Test fun locatesMainCheckoutFromAWorktree() = runBlocking {
+        val wt = tmp.resolve("myrepo.fart/feature")
+        git.run(repo, "worktree", "add", "-q", "-b", "feature", wt.toString(), "main").orThrow()
+        val sub = wt.resolve("src/deep").createDirectories()
+
+        val fromWorktree = dev.fart.repo.RepoLocator.locate(sub)!!
+        assertEquals(repo, fromWorktree.mainRoot)
+        assertEquals(wt, fromWorktree.worktreeRoot)
+        assertTrue(fromWorktree.isLinkedWorktree)
+
+        val fromMain = dev.fart.repo.RepoLocator.locate(repo)!!
+        assertEquals(repo, fromMain.mainRoot)
+        assertTrue(!fromMain.isLinkedWorktree)
+        assertEquals(null, dev.fart.repo.RepoLocator.locate(tmp))
+    }
+
     private fun task(path: Path, branch: String) = TaskRecord().apply {
         id = "t_test"; name = "Test task"; worktreePath = path.toString(); this.branch = branch; baseBranch = "main"
     }

@@ -69,7 +69,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                         "End task “${task.name}”? Fart touches no files and deletes no branch; the work stays in your checkout.",
                         "Finish Task", "Finish", "Cancel", null) == Messages.OK
                 }
-                if (ok) { ui { dev.fart.ui.chat.ChatFiles.getInstance(project).close(task.id) }; service.forgetTask(task.id) }
+                if (ok) { ui { dev.fart.ui.chat.ChatFiles.closeEverywhere(task.id) }; service.forgetTask(task.id) }
                 return
             }
             is TaskRemover.Check.Clean -> ui { ConfirmDialog(c).let { if (it.showAndGet()) it.deleteBranch else null } } ?: return
@@ -144,7 +144,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         }
     }
 
-    private suspend fun closeChat() = ui { dev.fart.ui.chat.ChatFiles.getInstance(project).close(task.id) }
+    private suspend fun closeChat() = ui { dev.fart.ui.chat.ChatFiles.closeEverywhere(task.id) }
 
     private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
 }
