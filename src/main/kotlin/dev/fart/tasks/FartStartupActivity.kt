@@ -5,6 +5,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.application.PathManager
 import dev.fart.git.WorktreePaths
+import dev.fart.git.changes
 import dev.fart.repo.FartProject
 import dev.fart.repo.LegacyFartState
 import dev.fart.repo.RepoContext
@@ -38,7 +39,24 @@ class FartStartupActivity : ProjectActivity {
                         .getEditors(dev.fart.ui.chat.ChatFiles.getInstance(project).file(task))
                     log.warn("FART-DEBUG chat opened: " + editors.joinToString { it.javaClass.simpleName })
                     // From the main window, also exercise Open in IDE so the worktree window gets checked too.
-                    if (scoped == null && !task.mainCheckout) dev.fart.actions.FartActions.openInIde(project, task)
+                    if (scoped == null && !task.mainCheckout) {
+                        // Worktree views from the main window: branch history and the changes tab.
+                        dev.fart.ui.WorktreeViews.showBranchHistory(project, task)
+                        log.warn("FART-DEBUG branch history opened for ${task.branch}")
+                        val changes = service.ops.changes(java.nio.file.Path.of(task.worktreePath), dev.fart.git.CompareWith.Head)
+                        log.warn("FART-DEBUG uncommitted changes: ${dev.fart.ui.WorktreeViews.summary(changes.files)}")
+                        dev.fart.ui.WorktreeViews.showChanges(project, task, dev.fart.git.CompareWith.Head)
+                        val editors = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).allEditors
+                            .filterIsInstance<dev.fart.ui.WorktreeChangesEditor>()
+                        log.warn("FART-DEBUG changes tab opened: ${editors.size} editor(s)")
+                        service.scope.launch {
+                            delay(3_000)   // the tree builds asynchronously
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+                                editors.forEach { log.warn("FART-DEBUG changes tab: ${it.shownChanges.size} change(s), ${it.treeRowCount} tree row(s), status '${it.statusText}'") }
+                            }
+                        }
+                        dev.fart.actions.FartActions.openInIde(project, task)
+                    }
                 } catch (e: Throwable) {
                     log.warn("FART-DEBUG chat failed", e)
                 }

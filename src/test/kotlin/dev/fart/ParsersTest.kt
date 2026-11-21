@@ -135,3 +135,23 @@ class DefaultBranchTest {
         kotlin.test.assertEquals(null, pick(null, listOf("feature")))
     }
 }
+
+class NameStatusParserTest {
+    @org.junit.Test fun parsesNulSeparatedNameStatus() {
+        val out = "M\u0000src/a.kt\u0000R087\u0000old.kt\u0000new.kt\u0000A\u0000added.kt\u0000D\u0000gone.kt\u0000T\u0000link\u0000"
+        val files = dev.fart.git.NameStatusParser.parse(out)
+        kotlin.test.assertEquals(
+            listOf("M src/a.kt", "R old.kt -> new.kt", "A added.kt", "D gone.kt", "M link"),
+            dev.fart.ui.WorktreeViews.summary(files),
+        )
+        kotlin.test.assertEquals("old.kt", files[1].beforePath)
+        kotlin.test.assertEquals(null, files[2].beforePath)
+        kotlin.test.assertEquals(false, files[3].existsNow)
+    }
+
+    @org.junit.Test fun parsesUntrackedAndEmptyOutput() {
+        kotlin.test.assertEquals(emptyList(), dev.fart.git.NameStatusParser.parse(""))
+        kotlin.test.assertEquals(listOf("U a b.txt", "U dir/c.txt"),
+            dev.fart.ui.WorktreeViews.summary(dev.fart.git.NameStatusParser.untracked("a b.txt\u0000dir/c.txt\u0000")))
+    }
+}

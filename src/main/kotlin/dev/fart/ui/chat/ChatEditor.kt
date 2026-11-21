@@ -117,6 +117,10 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
                 add(accountLabel); add(statusLabel); add(agentCombo); add(modelCombo); add(effortCombo); add(modeCombo)
                 add(button("Open in IDE", AllIcons.Actions.MoveToWindow) { task()?.let { FartActions.openInIde(project, it) } })
                 add(button("Terminal", AllIcons.Nodes.Console) { task()?.let { FartActions.openTerminal(project, it) } })
+                add(button("Uncommitted Changes", AllIcons.Actions.Diff) {
+                    task()?.let { dev.fart.ui.WorktreeViews.showChanges(project, it, dev.fart.git.CompareWith.Head) }
+                })
+                add(button("Branch History", AllIcons.Vcs.History) { task()?.let { dev.fart.ui.WorktreeViews.showBranchHistory(project, it) } })
                 add(button("New Session", AllIcons.General.Add) { sessions.newSession(taskId) })
                 add(button("Stop Agent", AllIcons.Actions.Cancel) { sessions.stop(taskId) })
             }, BorderLayout.EAST)

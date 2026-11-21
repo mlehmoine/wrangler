@@ -23,6 +23,10 @@
         <module name="intellij.platform.jewel.markdown.extensions.gfmTables"/>
         <module name="intellij.platform.jewel.markdown.extensions.gfmStrikethrough"/>
         <module name="intellij.platform.jewel.markdown.extensions.autolink"/>
+        <!-- Diff viewer and Git log for a task's worktree (WorktreeViews). -->
+        <module name="intellij.platform.vcs.impl"/>
+        <module name="intellij.platform.vcs.log"/>
+        <module name="intellij.platform.vcs.log.impl"/>
     </dependencies>
 
     <extensionPoints>
@@ -43,6 +47,7 @@
         <applicationConfigurable parentId="tools" id="dev.fart.settings" displayName="Fart"
                                  instance="dev.fart.settings.FartConfigurable"/>
         <fileEditorProvider implementation="dev.fart.ui.chat.ChatEditorProvider"/>
+        <fileEditorProvider implementation="dev.fart.ui.WorktreeChangesEditorProvider"/>
         <editorTabTitleProvider implementation="dev.fart.ui.chat.ChatTabTitleProvider"/>
         <fileIconProvider implementation="dev.fart.ui.chat.ChatFileIconProvider" order="first"/>
     </extensions>
@@ -62,6 +67,10 @@
             <action id="Fart.StopAgent" class="dev.fart.actions.StopAgentAction" icon="AllIcons.Actions.Suspend"/>
             <reference ref="Fart.OpenInIde"/>
             <action id="Fart.OpenTerminal" class="dev.fart.actions.OpenTerminalAction" icon="AllIcons.Nodes.Console"/>
+            <separator/>
+            <action id="Fart.ShowChanges" class="dev.fart.actions.ShowChangesAction" icon="AllIcons.Actions.Diff"/>
+            <action id="Fart.ShowBranchChanges" class="dev.fart.actions.ShowBranchChangesAction"/>
+            <action id="Fart.ShowBranchHistory" class="dev.fart.actions.ShowBranchHistoryAction" icon="AllIcons.Vcs.History"/>
             <separator/>
             <action id="Fart.RenameTask" class="dev.fart.actions.RenameTaskAction"/>
             <action id="Fart.MoveToFolder" class="dev.fart.actions.MoveToFolderAction"/>

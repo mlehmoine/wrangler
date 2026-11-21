@@ -31,6 +31,10 @@ dependencies {
         bundledModule 'intellij.platform.jewel.markdown.extensions.gfmTables'
         bundledModule 'intellij.platform.jewel.markdown.extensions.gfmStrikethrough'
         bundledModule 'intellij.platform.jewel.markdown.extensions.autolink'
+        // Diff viewer and Git log for a task's worktree (WorktreeViews).
+        bundledModule 'intellij.platform.vcs.impl'
+        bundledModule 'intellij.platform.vcs.log'
+        bundledModule 'intellij.platform.vcs.log.impl'
         testFramework TestFrameworkType.Platform.INSTANCE
     }
     // kotlinx.serialization runtime is provided by the platform; only compile against it.

@@ -66,6 +66,27 @@ class OpenInIdeAction : TaskAction() {
     override fun actionPerformed(e: AnActionEvent) = FartActions.openInIde(e.project!!, single(e)!!)
 }
 
+/** The worktree's uncommitted changes in the diff viewer, from any window (DESIGN §6.4). */
+class ShowChangesAction : TaskAction() {
+    override fun actionPerformed(e: AnActionEvent) =
+        dev.fart.ui.WorktreeViews.showChanges(e.project!!, single(e)!!, dev.fart.git.CompareWith.Head)
+}
+
+/** Everything the task changed since its branch left the base: commits plus uncommitted work. */
+class ShowBranchChangesAction : TaskAction() {
+    override fun enabled(e: AnActionEvent) = single(e)?.let { !it.mainCheckout && it.baseBranch.isNotBlank() } == true
+    override fun actionPerformed(e: AnActionEvent) {
+        val t = single(e)!!
+        dev.fart.ui.WorktreeViews.showChanges(e.project!!, t, dev.fart.git.CompareWith.Base(t.baseBranch))
+    }
+}
+
+/** The task's branch in a Git log tab. */
+class ShowBranchHistoryAction : TaskAction() {
+    override fun enabled(e: AnActionEvent) = single(e)?.branch?.isNotBlank() == true
+    override fun actionPerformed(e: AnActionEvent) = dev.fart.ui.WorktreeViews.showBranchHistory(e.project!!, single(e)!!)
+}
+
 class OpenTerminalAction : TaskAction() {
     override fun actionPerformed(e: AnActionEvent) = FartActions.openTerminal(e.project!!, single(e)!!)
 }

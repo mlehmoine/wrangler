@@ -741,6 +741,15 @@ button — tool window toolbar, context menu, and chat header — that:
    folders, filters, or unmanaged-worktree list. If no task tracks the worktree yet, it is
    listed as unmanaged, and New Task preselects adopting it (§3.4).
 
+From any window — typically the main checkout's — a task's worktree can also be looked at
+without opening it (task menu and chat header):
+- **Show Uncommitted Changes**: an editor tab laid out like a commit's changes — the
+  worktree's staged, unstaged and untracked files as a tree, and the selected file's diff
+  beside it (the right side is the live file, so it can be edited there). Refresh re-reads.
+- **Show All Changes Since Base**: everything the task changed since its branch left the base
+  branch — its commits plus uncommitted work — against the merge base.
+- **Show Branch History**: a Git log tab filtered to the task's branch.
+
 The repository is found by reading `.git` directly (a worktree's `.git` file → its
 `commondir` → the main checkout), so no git process runs on the UI thread.
 

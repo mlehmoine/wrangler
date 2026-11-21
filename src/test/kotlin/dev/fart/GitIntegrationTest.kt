@@ -3,6 +3,7 @@ package dev.fart
 import dev.fart.git.BranchCheck
 import dev.fart.git.GitCli
 import dev.fart.git.WorktreeOps
+import dev.fart.git.changes
 import dev.fart.setup.ScriptCommand
 import dev.fart.setup.ScriptContext
 import dev.fart.setup.ScriptRunner
@@ -58,6 +59,38 @@ class GitIntegrationTest {
         git.run(clone, "switch", "-qc", "other").orThrow()
         git.run(clone, "branch", "-qD", "trunk").orThrow()
         assertEquals("origin/trunk", ops.defaultBranch(clone))   // no local copy: use the remote ref
+    }
+
+    @Test fun listsWorktreeChangesAgainstHeadAndBase() = runBlocking {
+        repo.resolve("keep.txt").writeText("keep\n")
+        repo.resolve("old-name.txt").writeText("rename me\nline 2\nline 3\n")
+        repo.resolve("gone.txt").writeText("delete me\n")
+        git.run(repo, "add", ".").orThrow(); git.run(repo, "commit", "-qm", "files").orThrow()
+        val wt = tmp.resolve("myrepo.fart/task")
+        git.run(repo, "worktree", "add", "-q", "-b", "task", wt.toString(), "main").orThrow()
+
+        // Committed on the branch...
+        wt.resolve("committed.txt").writeText("from a commit\n")
+        git.run(wt, "add", ".").orThrow(); git.run(wt, "commit", "-qm", "on branch").orThrow()
+        // ...and uncommitted: an edit, a staged rename, a deletion, an untracked file.
+        wt.resolve("keep.txt").writeText("keep\nchanged\n")
+        git.run(wt, "mv", "old-name.txt", "new-name.txt").orThrow()
+        Files.delete(wt.resolve("gone.txt"))
+        wt.resolve("scratch.txt").writeText("new\n")
+
+        val head = ops.changes(wt, dev.fart.git.CompareWith.Head)
+        assertEquals(
+            listOf("D gone.txt", "M keep.txt", "R old-name.txt -> new-name.txt", "U scratch.txt"),
+            dev.fart.ui.WorktreeViews.summary(head.files),
+        )
+        assertEquals("rename me\nline 2\nline 3\n", dev.fart.git.blobAt(wt, head.commit, "old-name.txt")!!.decodeToString())
+        assertEquals(null, dev.fart.git.blobAt(wt, head.commit, "scratch.txt"))
+
+        // Against the base: the branch's commit shows up too.
+        val all = ops.changes(wt, dev.fart.git.CompareWith.Base("main"))
+        assertEquals("A committed.txt", dev.fart.ui.WorktreeViews.summary(all.files).first())
+        assertEquals(5, all.files.size)
+        assertEquals(null, dev.fart.git.blobAt(wt, all.commit, "committed.txt"))   // didn't exist at the merge base
     }
 
     @Test fun locatesMainCheckoutFromAWorktree() = runBlocking {
