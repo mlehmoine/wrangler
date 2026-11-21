@@ -40,6 +40,7 @@ The tests run headlessly on the IntelliJ test framework (JUnit 4):
 | `NamingTest`, `ParsersTest` | Pure logic: slugs, branch templates, git output parsing, default-branch rules, task-tree scoping, state serialization |
 | `GitIntegrationTest` | Real `git` in a temp directory: worktrees, branch checks, safe removal, repository location |
 | `NewTaskDialogTest`, `ChatEditorTest` | The real Swing dialog and Compose chat editor, built headlessly |
+| `ChatModeTest` | Chat permission modes: the Settings default, per-chat choices, re-applying them to new sessions (with a fake agent) |
 | `AgentsTest`, `AcpReplayTest` | Agent protocol handling, replaying recorded ACP sessions from `src/test/resources/acp/` |
 | `LiveAgentTest` | The real Claude Code agent. **Skipped by default** (see below) |
 

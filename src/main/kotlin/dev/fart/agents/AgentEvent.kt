@@ -123,3 +123,15 @@ sealed interface AgentEvent {
 }
 
 @Serializable data class SessionMode(val id: String, val name: String, val description: String? = null)
+
+/** Modes the Claude Code ACP adapter offers, for choosing one before a session has reported its own list. */
+object SessionModes {
+    const val AUTO = "auto"
+    val CLAUDE = listOf(
+        SessionMode("default", "Manual", "Always ask before making changes"),
+        SessionMode("acceptEdits", "Accept edits", "Automatically accept all file edits"),
+        SessionMode("plan", "Plan", "Create a plan before making changes"),
+        SessionMode(AUTO, "Auto", "Claude handles permission decisions"),
+        SessionMode("bypassPermissions", "Bypass permissions", "Accepts all permissions"),
+    )
+}

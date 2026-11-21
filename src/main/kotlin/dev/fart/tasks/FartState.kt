@@ -41,6 +41,8 @@ class TaskRecord {
     var baseBranch: String = ""
     var folderId: String? = null
     var agentId: String? = null
+    /** Permission mode the user picked for this chat; null = the default from Settings → Tools → Fart. */
+    var modeId: String? = null
     @XCollection(style = XCollection.Style.v2)
     var sessionIds: MutableList<String> = mutableListOf()
     var archived: Boolean = false
@@ -59,7 +61,7 @@ class TaskRecord {
     fun copy(): TaskRecord = TaskRecord().also {
         it.id = id; it.name = name; it.slug = slug; it.ticketId = ticketId; it.ticketUrl = ticketUrl
         it.worktreePath = worktreePath; it.branch = branch; it.baseBranch = baseBranch; it.folderId = folderId
-        it.agentId = agentId; it.sessionIds = sessionIds.toMutableList(); it.archived = archived
+        it.agentId = agentId; it.modeId = modeId; it.sessionIds = sessionIds.toMutableList(); it.archived = archived
         it.mainCheckout = mainCheckout; it.adopted = adopted; it.lastUpdated = lastUpdated; it.lastRead = lastRead
         it.taskNumber = taskNumber; it.setup = setup; it.info = info.toMutableMap(); it.notes = notes
     }

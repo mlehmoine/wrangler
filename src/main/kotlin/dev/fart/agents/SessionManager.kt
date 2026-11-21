@@ -24,6 +24,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import kotlin.time.Duration.Companion.seconds
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 
@@ -52,6 +55,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state: StateFlow<ChatState> = _state.asStateFlow()
         val lock = Mutex()
         @Volatile var session: AgentSession? = null
+        /** Id of the session that last reported its available modes, so a new session isn't judged by the old one's. */
+        val modesReportedBy = MutableStateFlow<String?>(null)
         var collector: Job? = null
         private val pendingLog = ArrayList<AgentEvent>()
         private var lastTurnEndedAt: Long? = null
@@ -72,6 +77,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         fun accept(e: AgentEvent) {
             val s = reducer.apply(e)
             _state.value = s
+            if (e is AgentEvent.ModeChanged && e.available != null) modesReportedBy.value = session?.sessionId
             session?.sessionId?.let { sid ->
                 synchronized(pendingLog) {
                     pendingLog += e
@@ -138,9 +144,35 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
 
     fun interrupt(taskId: String) = scope.launch { runCatching { chats[taskId]?.session?.interrupt() } }
 
+    /**
+     * The user picked a mode for this chat. It is remembered for the task, applied now if an agent is
+     * running, and otherwise applied when the next session starts.
+     */
     fun setMode(taskId: String, modeId: String) = scope.launch {
-        runCatching { chats[taskId]?.session?.setMode(modeId) }.onFailure {
-            chats[taskId]?.accept(AgentEvent.Error("Couldn't change mode: ${it.message}"))
+        tasks.updateTask(taskId, touch = false) { this.modeId = modeId }
+        val chat = chats[taskId] ?: return@launch
+        val session = chat.session?.takeIf { chat.state.value.session.running } ?: return@launch
+        if (chat.state.value.currentMode == modeId) return@launch
+        runCatching { session.setMode(modeId) }.onFailure {
+            chat.accept(AgentEvent.Error("Couldn't change mode: ${it.message}"))
+        }
+    }
+
+    /** The chat's own choice, else the default from Settings → Tools → Fart; null = leave it to the agent. */
+    fun preferredMode(taskId: String): String? =
+        tasks.model.value.task(taskId)?.modeId ?: dev.fart.settings.FartSettings.getInstance().defaultModeId
+
+    /**
+     * Agents start in whatever mode their own config says (the Claude adapter varies between Manual and Auto),
+     * so switch a new or resumed session to the preferred mode once it has reported the modes it offers.
+     */
+    private suspend fun applyPreferredMode(taskId: String, chat: TaskChat, session: AgentSession) {
+        val wanted = preferredMode(taskId) ?: return
+        withTimeoutOrNull(5.seconds) { chat.modesReportedBy.first { it == session.sessionId } } ?: return
+        val state = chat.state.value
+        if (state.currentMode == wanted || state.modes.none { it.id == wanted }) return
+        runCatching { session.setMode(wanted) }.onFailure {
+            chat.accept(AgentEvent.Error("Couldn't switch to the ${state.modes.first { m -> m.id == wanted }.name} mode: ${it.message}"))
         }
     }
 
@@ -206,6 +238,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             }
             chat.session = session
             chat.collector = scope.launch { session.events.collect { chat.accept(it) } }
+            applyPreferredMode(taskId, chat, session)
             session
         }
     }

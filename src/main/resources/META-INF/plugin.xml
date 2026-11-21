@@ -40,6 +40,8 @@
                     factoryClass="dev.fart.ui.FartToolWindowFactory"/>
         <notificationGroup id="Fart" displayType="BALLOON"/>
         <postStartupActivity implementation="dev.fart.tasks.FartStartupActivity"/>
+        <applicationConfigurable parentId="tools" id="dev.fart.settings" displayName="Fart"
+                                 instance="dev.fart.settings.FartConfigurable"/>
         <fileEditorProvider implementation="dev.fart.ui.chat.ChatEditorProvider"/>
         <editorTabTitleProvider implementation="dev.fart.ui.chat.ChatTabTitleProvider"/>
         <fileIconProvider implementation="dev.fart.ui.chat.ChatFileIconProvider" order="first"/>

@@ -25,6 +25,7 @@ import com.intellij.util.ui.UIUtil
 import dev.fart.actions.FartActions
 import dev.fart.agents.SessionManager
 import dev.fart.agents.SessionMode
+import dev.fart.agents.SessionModes
 import dev.fart.agents.SessionState
 import dev.fart.tasks.FartModel
 import dev.fart.tasks.TaskRecord
@@ -170,17 +171,27 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         sessions.send(taskId, text)
     }
 
-    private fun updateFromChat(s: ChatState) {
+    /**
+     * The mode can be chosen at any time: while an agent runs the menu shows its live mode; otherwise it shows
+     * the mode the next session will start in (this chat's choice, else the default from Settings).
+     */
+    private fun updateModes(s: ChatState) {
         updatingModes = true
         try {
+            val modes = s.modes.ifEmpty { SessionModes.CLAUDE }
             val current = (0 until modeCombo.itemCount).map { modeCombo.getItemAt(it) }
-            if (current != s.modes) { modeCombo.removeAllItems(); s.modes.forEach(modeCombo::addItem) }
-            modeCombo.selectedItem = s.modes.firstOrNull { it.id == s.currentMode }
-            modeCombo.isVisible = s.modes.isNotEmpty()
-            modeCombo.isEnabled = s.session.running
+            if (current != modes) { modeCombo.removeAllItems(); modes.forEach(modeCombo::addItem) }
+            val selectedId = if (s.session.running && s.currentMode != null) s.currentMode else sessions.preferredMode(taskId)
+            modeCombo.selectedItem = modes.firstOrNull { it.id == selectedId }
+            modeCombo.isEnabled = true
+            modeCombo.toolTipText = if (s.session.running) "Agent permission mode" else "Permission mode the agent starts in"
         } finally {
             updatingModes = false
         }
+    }
+
+    private fun updateFromChat(s: ChatState) {
+        updateModes(s)
         agentCombo.isEnabled = !s.session.running
         accountLabel.text = s.account?.let { a ->
             when {
@@ -211,6 +222,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
 
     private fun updateHeader(t: TaskRecord?, model: FartModel) {
         if (t == null) { title.text = "Task removed"; return }
+        updateModes(chatState.value)
         title.text = t.name + if (t.mainCheckout) "  (main checkout)" else ""
         val parts = mutableListOf(t.branch.ifEmpty { "(detached)" })
         t.ticketId?.let { parts += it }
