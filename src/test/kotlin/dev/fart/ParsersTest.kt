@@ -118,3 +118,20 @@ class RepoScopingTest {
         kotlin.test.assertEquals("claude-code", entry.state.lastAgentId)
     }
 }
+
+class DefaultBranchTest {
+    private fun pick(head: String?, locals: List<String>, remotes: List<String> = emptyList()) =
+        dev.fart.git.DefaultBranch.pick(head, locals, remotes)
+
+    @org.junit.Test fun prefersOriginHead() {
+        kotlin.test.assertEquals("develop", pick("origin/develop", listOf("main", "develop")))
+        kotlin.test.assertEquals("origin/develop", pick("origin/develop", listOf("main")))
+    }
+
+    @org.junit.Test fun fallsBackToMainThenMaster() {
+        kotlin.test.assertEquals("main", pick(null, listOf("feature", "master", "main")))
+        kotlin.test.assertEquals("master", pick(null, listOf("feature", "master")))
+        kotlin.test.assertEquals("origin/master", pick(null, listOf("feature"), listOf("origin/master")))
+        kotlin.test.assertEquals(null, pick(null, listOf("feature")))
+    }
+}

@@ -95,7 +95,10 @@ class NewTaskDialog internal constructor(
     internal val runSetupForExisting = JBCheckBox("Run the setup script in it now")
     private val mainNote = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
     private val mainNewBranch = JBCheckBox("Create and check out a new branch")
-    private val baseCombo = ComboBox((listOf(ctx.defaultBase) + ctx.localBranches + ctx.remoteBranches).distinct().toTypedArray()).apply { isEditable = true }
+    /** Every branch the base can be, default first: local, then remote. */
+    internal val baseChoices = (listOf(ctx.defaultBase) + ctx.localBranches + ctx.remoteBranches).distinct()
+    /** Typed into directly; the dropdown lists the branches matching what's typed. */
+    internal val baseField = BranchPickerField(baseChoices, ctx.defaultBase)
     private val folderCombo = ComboBox(arrayOf<FolderRecord?>(null) + ctx.folders)
     internal val agentCombo = ComboBox(ctx.agents.toTypedArray()).apply {
         renderer = textListCellRenderer { it?.second ?: "" }
@@ -175,7 +178,7 @@ class NewTaskDialog internal constructor(
             row("") { cell(runSetupForExisting) }.visible(ctx.hasSetupScript),
         )
         collapsibleGroup("Options") {
-            row("Base branch:") { cell(baseCombo).align(AlignX.FILL) }
+            row("Base branch:") { cell(baseField).align(AlignX.FILL) }
             row("Agent:") { cell(agentCombo) }
             row("Folder:") { cell(folderCombo) }
             if (ctx.usedFallbackRoot) row { comment("The repository's parent directory isn't writable, so worktrees go under ~/.fart/worktrees.") }
@@ -215,7 +218,7 @@ class NewTaskDialog internal constructor(
             existingRows[1].visible(existing && ctx.hasSetupScript)
         }
         worktreeField.isEnabled = !main
-        baseCombo.isEnabled = !main
+        baseField.isEnabled = !main
         branchField.isEnabled = !existing && (!main || mainNewBranch.isSelected)
         if (existing) {
             val wt = selectedExisting()
@@ -313,7 +316,7 @@ class NewTaskDialog internal constructor(
                 naming = naming.copy(name = nameField.text.trim(), slug = naming.slug.ifEmpty { dev.fart.tasks.Slug.of(Path.of(wt.path).fileName.toString()) }),
                 branch = wt.branch.orEmpty(),
                 createBranch = false,
-                baseBranch = (baseCombo.editor.item as? String ?: ctx.defaultBase).trim(),
+                baseBranch = baseField.text.trim().ifEmpty { ctx.defaultBase },
                 worktreePath = Path.of(wt.path),
                 folderId = (folderCombo.selectedItem as? FolderRecord)?.id,
                 agentId = (agentCombo.selectedItem as? Pair<*, *>)?.first as? String,
@@ -327,7 +330,7 @@ class NewTaskDialog internal constructor(
             naming = naming.copy(name = nameField.text.trim()),
             branch = branch,
             createBranch = if (main) mainNewBranch.isSelected else !existing,
-            baseBranch = if (main) (ctx.currentBranch ?: "HEAD") else (baseCombo.editor.item as? String ?: ctx.defaultBase).trim(),
+            baseBranch = if (main) (ctx.currentBranch ?: "HEAD") else baseField.text.trim().ifEmpty { ctx.defaultBase },
             worktreePath = if (main) null else Path.of(worktreeField.text.trim()),
             folderId = (folderCombo.selectedItem as? FolderRecord)?.id,
             agentId = (agentCombo.selectedItem as? Pair<*, *>)?.first as? String,

@@ -37,6 +37,16 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
     suspend fun currentBranch(repo: Path): String? =
         git.run(repo, "symbolic-ref", "--quiet", "--short", "HEAD").takeIf { it.ok }?.stdout?.trim()?.ifEmpty { null }
 
+    /**
+     * The repository's default branch (`main` or `master`, typically): what `origin/HEAD` points at,
+     * else a local `main`/`master`. See [DefaultBranch.pick].
+     */
+    suspend fun defaultBranch(repo: Path): String? {
+        val originHead = git.run(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+            .takeIf { it.ok }?.stdout?.trim()?.ifEmpty { null }
+        return DefaultBranch.pick(originHead, localBranches(repo), remoteBranches(repo))
+    }
+
     /** False for a freshly `git init`-ed repo: HEAD names a branch that has no commit yet. */
     suspend fun hasCommits(repo: Path): Boolean = git.run(repo, "rev-parse", "--verify", "--quiet", "HEAD").ok
 
@@ -101,4 +111,22 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
         git.run(repo, "branch", "-d", branch)
 
     suspend fun prune(repo: Path): GitResult = git.run(repo, "worktree", "prune")
+}
+
+object DefaultBranch {
+    private val CONVENTIONAL = listOf("main", "master")
+
+    /**
+     * Prefers the local branch, so new tasks start from what you have; falls back to the remote ref when
+     * there is no local copy (it is fetched before the worktree is created).
+     * [originHead] is `git symbolic-ref --short refs/remotes/origin/HEAD`, e.g. `origin/main`.
+     */
+    fun pick(originHead: String?, locals: Collection<String>, remotes: Collection<String>): String? {
+        originHead?.let { head ->
+            val name = head.removePrefix("origin/")
+            return if (name in locals) name else head
+        }
+        CONVENTIONAL.firstOrNull { it in locals }?.let { return it }
+        return CONVENTIONAL.map { "origin/$it" }.firstOrNull { it in remotes }
+    }
 }

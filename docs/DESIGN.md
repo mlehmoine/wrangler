@@ -113,7 +113,10 @@ prompt as context.
 - **Branch**: template, default `{user}/{slug}` (e.g. `jdoe/eng-123-fix-login-redirect`)
   (§3.3). The worktree directory does *not* get the `{user}` prefix.
 - **Worktree directory**: `{repoName}.fart/{slug}` (§3.2).
-- **Base branch**: configured default (e.g. `main`), else the main checkout's current branch.
+- **Base branch**: personal override, else `.fart.json`, else the repository's default branch
+  (what `origin/HEAD` points at, else `main`, else `master`; the local branch when there is
+  one), else the main checkout's current branch. Changed under Options with a branch list
+  that filters as you type.
 - **Agent**: last used.
 
 **Steps after "Create Task":**

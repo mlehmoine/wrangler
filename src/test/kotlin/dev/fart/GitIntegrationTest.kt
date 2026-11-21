@@ -43,6 +43,23 @@ class GitIntegrationTest {
 
     @After fun tearDown() { tmp.toFile().deleteRecursively() }
 
+    @Test fun defaultBranchIsMainOrMasterNotTheCurrentBranch() = runBlocking {
+        git.run(repo, "switch", "-qc", "feature").orThrow()
+        assertEquals("main", ops.defaultBranch(repo))
+        git.run(repo, "branch", "-m", "main", "master").orThrow()
+        assertEquals("master", ops.defaultBranch(repo))
+    }
+
+    @Test fun defaultBranchFollowsOriginHead() = runBlocking {
+        git.run(repo, "branch", "-m", "main", "trunk").orThrow()
+        val clone = tmp.resolve("clone")
+        git.run(tmp, "clone", "-q", repo.toString(), clone.toString()).orThrow()
+        assertEquals("trunk", ops.defaultBranch(clone))   // origin/HEAD → origin/trunk, checked out locally as trunk
+        git.run(clone, "switch", "-qc", "other").orThrow()
+        git.run(clone, "branch", "-qD", "trunk").orThrow()
+        assertEquals("origin/trunk", ops.defaultBranch(clone))   // no local copy: use the remote ref
+    }
+
     @Test fun locatesMainCheckoutFromAWorktree() = runBlocking {
         val wt = tmp.resolve("myrepo.fart/feature")
         git.run(repo, "worktree", "add", "-q", "-b", "feature", wt.toString(), "main").orThrow()

@@ -95,8 +95,10 @@ class TaskService internal constructor(private val ctx: RepoContext) {
 
     suspend fun userName(repo: Path): String? = state.userTokenOverride?.takeIf { it.isNotBlank() } ?: ops.userName(repo)
 
+    /** Personal override → `.fart.json` → the repository's default branch (main/master) → current branch. */
     suspend fun defaultBaseBranch(repo: Path, config: FartConfig): String =
-        state.baseBranchOverride?.takeIf { it.isNotBlank() } ?: config.baseBranch ?: ops.currentBranch(repo) ?: "HEAD"
+        state.baseBranchOverride?.takeIf { it.isNotBlank() } ?: config.baseBranch
+            ?: ops.defaultBranch(repo) ?: ops.currentBranch(repo) ?: "HEAD"
 
     fun setupCommand(config: FartConfig): ScriptCommand? =
         state.setupScriptOverride?.takeIf { it.isNotBlank() }?.let { ScriptCommand(listOf(it)) } ?: config.setup

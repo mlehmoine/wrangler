@@ -79,4 +79,24 @@ class NewTaskDialogTest : BasePlatformTestCase() {
         assertEquals("jane/old-feature", d.branchField.text)   // typing never renames an existing branch
         assertEquals("ENG-9 Finish the old feature", d.request().naming.name)
     }
+
+    fun testBaseBranchDefaultsAndCanBeChanged() {
+        val d = dialog()
+        d.taskField.text = "Something"
+        assertEquals("main", d.baseField.text)
+        assertEquals(listOf("main", "jane-doe/taken", "origin/main"), d.baseChoices)
+        assertEquals("main", d.request().baseBranch)
+        d.baseField.text = "origin/main"
+        assertEquals("origin/main", d.request().baseBranch)
+    }
+
+    fun testTypingFiltersTheBranchList() {
+        val field = dev.fart.ui.BranchPickerField(listOf("master", "jane/test-branch", "jane/pass-login", "origin/Assets"), "master")
+        field.text = "ass"
+        assertEquals(listOf("jane/pass-login", "origin/Assets"), field.shown)   // substring, case-insensitive
+        field.text = "zzz"
+        assertEquals(emptyList<String>(), field.shown)
+        field.text = ""
+        assertEquals(4, field.shown.size)
+    }
 }
