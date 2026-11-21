@@ -29,6 +29,7 @@ class ChatModeTest : BasePlatformTestCase() {
     private class FakeAdapter : AgentAdapter {
         val switches: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val modelSwitches: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val effortSwitches: MutableList<String> = Collections.synchronizedList(mutableListOf())
         var sessions = 0
         override val id = "fake"
         override val displayName = "Fake"
@@ -43,13 +44,21 @@ class ChatModeTest : BasePlatformTestCase() {
             channel.send(AgentEvent.SessionStarted(sid, id))
             channel.send(AgentEvent.ModeChanged("default", SessionModes.CLAUDE))
             channel.send(AgentEvent.ModelChanged("default", MODELS))
+            channel.send(AgentEvent.EffortChanged("default", EFFORTS))
             return object : AgentSession {
                 override val sessionId = sid
                 override val events = channel.receiveAsFlow()
                 override suspend fun sendPrompt(text: String) {}
                 override suspend fun answerPermission(requestId: String, optionId: String?) {}
                 override suspend fun setMode(modeId: String) { switches += modeId; channel.send(AgentEvent.ModeChanged(modeId)) }
-                override suspend fun setModel(modelId: String) { modelSwitches += modelId; channel.send(AgentEvent.ModelChanged(modelId)) }
+                override suspend fun setModel(modelId: String) {
+                    modelSwitches += modelId
+                    channel.send(AgentEvent.ModelChanged(modelId))
+                    // Stricter than the Claude adapter (which keeps the level across switches): here Haiku has no
+                    // effort levels and other models reset to their default, so re-applying the chat's level is covered.
+                    channel.send(if (modelId == "haiku") AgentEvent.EffortChanged(null, emptyList()) else AgentEvent.EffortChanged("default", EFFORTS))
+                }
+                override suspend fun setEffort(effortId: String) { effortSwitches += effortId; channel.send(AgentEvent.EffortChanged(effortId)) }
                 override suspend fun interrupt() {}
                 override suspend fun stop() {
                     if (channel.isClosedForSend) return
@@ -67,6 +76,7 @@ class ChatModeTest : BasePlatformTestCase() {
             dev.fart.agents.SessionModel("sonnet", "Sonnet 5.5", "Most efficient for simpler tasks"),
             dev.fart.agents.SessionModel("haiku", "Haiku 5.5", "Fastest for quick answers"),
         )
+        val EFFORTS = listOf("default", "low", "medium", "high", "max").map { dev.fart.agents.SessionModel(it, it.replaceFirstChar(Char::uppercase)) }
     }
     private lateinit var task: TaskRecord
     private val sessions get() = SessionManager.getInstance(project)
@@ -83,6 +93,7 @@ class ChatModeTest : BasePlatformTestCase() {
             runBlocking { withTimeout(10_000) { sessions.stopNow(task.id) } }
             FartSettings.getInstance().state.defaultModeId = SessionModes.AUTO
             FartSettings.getInstance().knownModels = emptyList()
+            FartSettings.getInstance().knownEfforts = emptyList()
         } finally {
             super.tearDown()
         }
@@ -160,5 +171,38 @@ class ChatModeTest : BasePlatformTestCase() {
         startAndWait()
         assertEquals(listOf("haiku"), fake.modelSwitches)
         assertEquals("haiku", currentModel("haiku"))
+    }
+
+    private fun currentEffort(expected: String?): String? = runBlocking {
+        withTimeoutOrNull(5_000) { sessions.chat(task.id).state.first { it.currentEffort == expected } }
+        sessions.chat(task.id).state.value.currentEffort
+    }
+
+    fun testEffortIsKeptAcrossSessionsAndModelSwitches() {
+        runBlocking { sessions.setEffort(task.id, "high").join() }      // before start: remembered
+        startAndWait()
+        assertEquals(listOf("high"), fake.effortSwitches)
+        assertEquals("high", currentEffort("high"))
+
+        runBlocking { sessions.setModel(task.id, "sonnet").join() }     // model switch resets effort: re-applied
+        assertEquals(listOf("high", "high"), fake.effortSwitches)
+        assertEquals("high", currentEffort("high"))
+
+        runBlocking { sessions.setModel(task.id, "haiku").join() }      // a model without effort levels
+        assertEquals(null, currentEffort(null))
+        assertEquals(emptyList<dev.fart.agents.SessionModel>(), sessions.availableEfforts(sessions.chat(task.id).state.value))
+        assertEquals(listOf("high", "high"), fake.effortSwitches)
+
+        runBlocking { sessions.setModel(task.id, "sonnet").join() }     // back to one with levels: re-applied
+        assertEquals(listOf("high", "high", "high"), fake.effortSwitches)
+        assertEquals(EFFORTS, FartSettings.getInstance().knownEfforts)   // empty lists aren't remembered
+    }
+
+    fun testModelAndEffortChosenBeforeStartAreAppliedInOrder() {
+        runBlocking { sessions.setModel(task.id, "sonnet").join(); sessions.setEffort(task.id, "max").join() }
+        startAndWait()
+        assertEquals(listOf("sonnet"), fake.modelSwitches)
+        assertEquals(listOf("max"), fake.effortSwitches)
+        assertEquals("max", currentEffort("max"))
     }
 }

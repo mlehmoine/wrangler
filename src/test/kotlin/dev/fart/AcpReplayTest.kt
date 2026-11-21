@@ -113,6 +113,8 @@ class AcpReplayTest {
         assertEquals("default", chat.currentModel)
         assertEquals("Default (Opus 5.5)", chat.models.first { it.id == "default" }.label)
         assertTrue(chat.models.map { it.id }.containsAll(listOf("opus", "sonnet", "haiku")), chat.models.toString())
+        assertEquals("default", chat.currentEffort)
+        assertEquals(listOf("default", "low", "medium", "high", "xhigh", "max"), chat.efforts.map { it.id })
         assertEquals("Hello.txt creation and README read", chat.title)
         // The fake agent then closes the connection: the session ends cleanly.
         assertEquals(dev.fart.agents.EndReason.EXITED, (chat.session as SessionState.Ended).reason)

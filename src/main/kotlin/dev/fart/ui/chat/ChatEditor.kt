@@ -73,6 +73,17 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         toolTipText = "Agent permission mode"
     }
     private var updatingModes = false
+    /** Effort (thinking) level; the levels depend on the model, and the menu hides when the model has none. */
+    private val effortCombo = ComboBox<SessionModel>().apply {
+        // Closed, it reads "Effort: High"; the open list shows just the level names.
+        renderer = com.intellij.ui.SimpleListCellRenderer.create { label, value, index ->
+            label.text = when {
+                value == null -> ""
+                index == -1 -> "Effort: ${value.name}"
+                else -> value.name
+            }
+        }
+    }
     /** The model in use (or that the next session starts with); any offered model can be picked at any time. */
     private val modelCombo = ComboBox<SessionModel>().apply {
         renderer = textListCellRenderer { it?.label ?: "" }
@@ -103,7 +114,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             add(JPanel(BorderLayout()).apply { isOpaque = false; add(title, BorderLayout.NORTH); add(subtitle, BorderLayout.SOUTH) }, BorderLayout.CENTER)
             add(JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
                 isOpaque = false
-                add(accountLabel); add(statusLabel); add(agentCombo); add(modelCombo); add(modeCombo)
+                add(accountLabel); add(statusLabel); add(agentCombo); add(modelCombo); add(effortCombo); add(modeCombo)
                 add(button("Open in IDE", AllIcons.Actions.MoveToWindow) { task()?.let { FartActions.openInIde(project, it) } })
                 add(button("Terminal", AllIcons.Nodes.Console) { task()?.let { FartActions.openTerminal(project, it) } })
                 add(button("New Session", AllIcons.General.Add) { sessions.newSession(taskId) })
@@ -142,6 +153,9 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         }
         modelCombo.addActionListener {
             if (!updatingModes) (modelCombo.selectedItem as? SessionModel)?.let { sessions.setModel(taskId, it.id) }
+        }
+        effortCombo.addActionListener {
+            if (!updatingModes) (effortCombo.selectedItem as? SessionModel)?.let { sessions.setEffort(taskId, it.id) }
         }
         object : DumbAwareAction() {
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
@@ -207,6 +221,16 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
                 if (s.session.running) "Model" else "Model the agent starts with",
                 selected?.description?.takeIf { selected.id != "default" },
             ).joinToString(": ")
+
+            val efforts = sessions.availableEfforts(s)
+            val shownEfforts = (0 until effortCombo.itemCount).map { effortCombo.getItemAt(it) }
+            if (shownEfforts != efforts) { effortCombo.removeAllItems(); efforts.forEach(effortCombo::addItem) }
+            val effortId = if (s.session.running && s.currentEffort != null) s.currentEffort
+                else sessions.preferredEffort(taskId) ?: "default"
+            effortCombo.selectedItem = efforts.firstOrNull { it.id == effortId }
+            effortCombo.isVisible = efforts.isNotEmpty()
+            effortCombo.toolTipText = if (s.session.running) "Effort (thinking) level for this model"
+                else "Effort level the agent starts with"
         } finally {
             updatingModes = false
         }

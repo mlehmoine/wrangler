@@ -59,6 +59,10 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val modesReportedBy = MutableStateFlow<String?>(null)
         /** Same, for the models. */
         val modelsReportedBy = MutableStateFlow<String?>(null)
+        /** Same, for the effort levels (reported even when the model has none). */
+        val effortsReportedBy = MutableStateFlow<String?>(null)
+        /** Counts effort reports, to wait for the new levels after a model switch. */
+        val effortReports = MutableStateFlow(0)
         var collector: Job? = null
         private val pendingLog = ArrayList<AgentEvent>()
         private var lastTurnEndedAt: Long? = null
@@ -83,6 +87,11 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             if (e is AgentEvent.ModelChanged && !e.available.isNullOrEmpty()) {
                 modelsReportedBy.value = session?.sessionId
                 dev.fart.settings.FartSettings.getInstance().knownModels = e.available
+            }
+            if (e is AgentEvent.EffortChanged && e.available != null) {
+                effortsReportedBy.value = session?.sessionId
+                effortReports.value++
+                if (e.available.isNotEmpty()) dev.fart.settings.FartSettings.getInstance().knownEfforts = e.available
             }
             session?.sessionId?.let { sid ->
                 synchronized(pendingLog) {
@@ -173,8 +182,54 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val chat = chats[taskId] ?: return@launch
         val session = chat.session?.takeIf { chat.state.value.session.running } ?: return@launch
         if (chat.state.value.currentModel == modelId) return@launch
+        val reportsBefore = chat.effortReports.value
         runCatching { session.setModel(modelId) }.onFailure {
             chat.accept(AgentEvent.Error("Couldn't change model: ${it.message}"))
+            return@launch
+        }
+        // The new model may offer different effort levels: keep the chat's level if it still exists.
+        withTimeoutOrNull(5.seconds) { chat.effortReports.first { it > reportsBefore } } ?: return@launch
+        applyEffortNow(taskId, chat, session)
+    }
+
+    /**
+     * The user picked an effort level for this chat. Remembered for the task, applied now if an agent is
+     * running and its model offers that level, otherwise when the next session starts.
+     */
+    fun setEffort(taskId: String, effortId: String) = scope.launch {
+        tasks.updateTask(taskId, touch = false) { this.effortId = effortId }
+        val chat = chats[taskId] ?: return@launch
+        val session = chat.session?.takeIf { chat.state.value.session.running } ?: return@launch
+        val state = chat.state.value
+        if (state.currentEffort == effortId || state.efforts.none { it.id == effortId }) return@launch
+        runCatching { session.setEffort(effortId) }.onFailure {
+            chat.accept(AgentEvent.Error("Couldn't change effort: ${it.message}"))
+        }
+    }
+
+    fun preferredEffort(taskId: String): String? = tasks.model.value.task(taskId)?.effortId
+
+    /** Effort levels a chat can choose from: what its model offers, else (before a session) what was offered last time. */
+    fun availableEfforts(state: ChatState): List<SessionModel> =
+        if (state.session.running || state.efforts.isNotEmpty() || state.currentModel != null) state.efforts
+        else dev.fart.settings.FartSettings.getInstance().knownEfforts
+
+    private suspend fun applyPreferredEffort(taskId: String, chat: TaskChat, session: AgentSession) {
+        val wanted = preferredEffort(taskId) ?: return
+        withTimeoutOrNull(5.seconds) { chat.effortsReportedBy.first { it == session.sessionId } } ?: return
+        applyEffortNow(taskId, chat, session)
+    }
+
+    private suspend fun applyEffortNow(taskId: String, chat: TaskChat, session: AgentSession) {
+        val wanted = preferredEffort(taskId) ?: return
+        val state = chat.state.value
+        if (state.currentEffort == wanted) return
+        val level = state.efforts.firstOrNull { it.id == wanted } ?: run {
+            if (state.efforts.isNotEmpty()) chat.accept(AgentEvent.Note("This model doesn't offer the ${wanted} effort level; using ${state.efforts.firstOrNull { it.id == state.currentEffort }?.name ?: "its default"}."))
+            return
+        }
+        runCatching { session.setEffort(wanted) }.onFailure {
+            chat.accept(AgentEvent.Error("Couldn't set effort to ${level.name}: ${it.message}"))
         }
     }
 
@@ -194,9 +249,13 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             chat.accept(AgentEvent.Note("The model this chat used ($wanted) isn't offered any more; using ${state.models.firstOrNull { it.id == state.currentModel }?.label ?: "the agent's default"}."))
             return
         }
+        val reportsBefore = chat.effortReports.value
         runCatching { session.setModel(wanted) }.onFailure {
             chat.accept(AgentEvent.Error("Couldn't switch to ${model.label}: ${it.message}"))
+            return
         }
+        // The effort levels can change with the model: wait for the new ones before applying the effort.
+        withTimeoutOrNull(5.seconds) { chat.effortReports.first { it > reportsBefore } }
     }
 
     /** The chat's own choice, else the default from Settings → Tools → Fart; null = leave it to the agent. */
@@ -281,6 +340,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             chat.collector = scope.launch { session.events.collect { chat.accept(it) } }
             applyPreferredMode(taskId, chat, session)
             applyPreferredModel(taskId, chat, session)
+            applyPreferredEffort(taskId, chat, session)
             session
         }
     }

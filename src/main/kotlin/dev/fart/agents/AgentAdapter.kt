@@ -45,6 +45,8 @@ interface AgentSession {
     suspend fun setMode(modeId: String)
     /** Switches the model for the rest of the session. */
     suspend fun setModel(modelId: String) { throw UnsupportedOperationException("This agent can't switch models") }
+    /** Sets the effort (thinking) level for the rest of the session. */
+    suspend fun setEffort(effortId: String) { throw UnsupportedOperationException("This agent has no effort setting") }
     suspend fun interrupt()
     suspend fun stop()
 }

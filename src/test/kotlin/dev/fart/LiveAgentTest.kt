@@ -69,7 +69,7 @@ class LiveAgentTest {
         }
     }
 
-    /** Lists the models and switches one (session/set_config_option); no prompt is sent. */
+    /** Lists the models and effort levels and switches them (session/set_config_option); no prompt is sent. */
     @Test fun realAdapterSwitchesModel() = runBlocking {
         assumeTrue(System.getProperty("fart.liveAgent") == "true")
         val npx = ClaudeCodeAdapter.npx() ?: error("npx not found")
@@ -86,11 +86,20 @@ class LiveAgentTest {
                 synchronized(events) { events.filterIsInstance<AgentEvent.ModelChanged>().first { !it.available.isNullOrEmpty() } }
             }
             println("models: current=${offered.currentModelId} offered=${offered.available!!.map { "${it.id}=${it.label}" }}")
+            val effort = synchronized(events) { events.filterIsInstance<AgentEvent.EffortChanged>().last() }
+            println("effort: current=${effort.currentEffortId} offered=${effort.available?.map { it.id }}")
+            withTimeout(30_000) { session.setEffort("high") }
+            kotlinx.coroutines.delay(500)   // events reach the list on the collector coroutine
+            println("effort events: " + synchronized(events) { events.filterIsInstance<AgentEvent.EffortChanged>().map { it.currentEffortId } })
+            assertEquals("high", synchronized(events) { events.filterIsInstance<AgentEvent.EffortChanged>().last().currentEffortId })
             // Not "opus": the adapter reports that as "default" while Default is Opus.
             val target = offered.available!!.map { it.id }.firstOrNull { it == "haiku" } ?: offered.available!!.last().id
             withTimeout(30_000) { session.setModel(target) }
             kotlinx.coroutines.delay(500)
             println("model events: " + synchronized(events) { events.filterIsInstance<AgentEvent.ModelChanged>().map { it.currentModelId } })
+            println("effort after switching to $target: " + synchronized(events) {
+                events.filterIsInstance<AgentEvent.EffortChanged>().last().let { "${it.currentEffortId} ${it.available?.map { a -> a.id }}" }
+            })
             val last = synchronized(events) { events.filterIsInstance<AgentEvent.ModelChanged>().last() }
             assertEquals(target, last.currentModelId)
             session.stop()

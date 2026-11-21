@@ -82,6 +82,13 @@ sealed interface AgentEvent {
     @Serializable @SerialName("model")
     data class ModelChanged(val currentModelId: String, val available: List<SessionModel>? = null, override val t: Long = now()) : AgentEvent
 
+    /**
+     * The effort (thinking) level in use and, when known, the levels offered. They depend on the model:
+     * [currentEffortId] null with an empty [available] means the current model has no effort setting.
+     */
+    @Serializable @SerialName("effort")
+    data class EffortChanged(val currentEffortId: String?, val available: List<SessionModel>? = null, override val t: Long = now()) : AgentEvent
+
     @Serializable @SerialName("mode")
     data class ModeChanged(val currentModeId: String, val available: List<SessionMode>? = null, override val t: Long = now()) : AgentEvent
 

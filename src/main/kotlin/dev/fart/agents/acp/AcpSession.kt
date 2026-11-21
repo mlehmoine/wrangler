@@ -130,18 +130,31 @@ class AcpSession private constructor(
 
     /** Id of the model config option, learned from the agent's config options. */
     @Volatile private var modelOptionId: String = "model"
+    @Volatile private var effortOptionId: String = "effort"
 
     private fun emitConfigOptions(configOptions: JsonElement?) {
         AcpUpdates.modelOptionId(configOptions)?.let { modelOptionId = it }
+        AcpUpdates.effortOptionId(configOptions)?.let { effortOptionId = it }
         AcpUpdates.model(configOptions)?.let(::emit)
+        AcpUpdates.effort(configOptions)?.let(::emit)
+    }
+
+    /** `session/set_config_option`; the reply carries every option (a model switch can change the effort levels). */
+    private suspend fun setConfigOption(configId: String, value: String): Boolean {
+        val result = rpc.request("session/set_config_option", buildJsonObject {
+            put("sessionId", sessionId); put("configId", configId); put("value", value)
+        }) as? JsonObject
+        val options = result?.get("configOptions") as? JsonArray ?: return false
+        emitConfigOptions(options)
+        return true
     }
 
     override suspend fun setModel(modelId: String) {
-        val result = rpc.request("session/set_config_option", buildJsonObject {
-            put("sessionId", sessionId); put("configId", modelOptionId); put("value", modelId)
-        }) as? JsonObject
-        if (AcpUpdates.model(result?.get("configOptions")) != null) emitConfigOptions(result?.get("configOptions"))
-        else emit(AgentEvent.ModelChanged(modelId))
+        if (!setConfigOption(modelOptionId, modelId)) emit(AgentEvent.ModelChanged(modelId))
+    }
+
+    override suspend fun setEffort(effortId: String) {
+        if (!setConfigOption(effortOptionId, effortId)) emit(AgentEvent.EffortChanged(effortId))
     }
 
     override suspend fun setMode(modeId: String) {

@@ -51,6 +51,9 @@ data class ChatState(
     val currentMode: String? = null,
     val models: List<dev.fart.agents.SessionModel> = emptyList(),
     val currentModel: String? = null,
+    /** Effort levels the current model offers; empty when it has none (or before the agent reported them). */
+    val efforts: List<dev.fart.agents.SessionModel> = emptyList(),
+    val currentEffort: String? = null,
     val title: String? = null,
     val usage: AgentEvent.Usage? = null,
     val session: SessionState = SessionState.NotStarted,
@@ -173,6 +176,7 @@ class ChatReducer {
             is AgentEvent.Usage -> state = state.copy(usage = e)
             is AgentEvent.ModeChanged -> state = state.copy(currentMode = e.currentModeId, modes = e.available ?: state.modes)
             is AgentEvent.ModelChanged -> state = state.copy(currentModel = e.currentModelId, models = e.available ?: state.models)
+            is AgentEvent.EffortChanged -> state = state.copy(currentEffort = e.currentEffortId, efforts = e.available ?: state.efforts)
             is AgentEvent.TitleChanged -> state = state.copy(title = e.title)
             is AgentEvent.Error -> note(e.message, error = true)
             is AgentEvent.Note -> note(e.text)

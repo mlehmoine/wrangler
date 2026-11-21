@@ -43,7 +43,7 @@ object AcpUpdates {
         "plan_update" -> listOf(AgentEvent.PlanUpdated(planEntries((update["plan"] as? JsonObject)?.get("entries"))))
         "plan_removed" -> listOf(AgentEvent.PlanUpdated(emptyList()))
         "current_mode_update" -> listOfNotNull(update.str("currentModeId")?.let { AgentEvent.ModeChanged(it) })
-        "config_option_update" -> listOfNotNull(model(update["configOptions"]))
+        "config_option_update" -> listOfNotNull(model(update["configOptions"]), effort(update["configOptions"]))
         "session_info_update" -> listOfNotNull(update.str("title")?.let { AgentEvent.TitleChanged(it) })
         "usage_update" -> listOf(
             AgentEvent.Usage(
@@ -119,20 +119,37 @@ object AcpUpdates {
      * set_config_option results, and in `config_option_update`): the option whose category is "model".
      */
     fun model(configOptions: JsonElement?): AgentEvent.ModelChanged? {
-        val option = modelOption(configOptions) ?: return null
+        val option = select(configOptions, MODEL) ?: return null
         val current = option.str("currentValue") ?: return null
-        val available = (option["options"] as? JsonArray).orEmpty().mapNotNull { o ->
-            (o as? JsonObject)?.let { SessionModel(it.str("value") ?: return@mapNotNull null, it.str("name").orEmpty(), it.str("description")) }
-        }
-        return AgentEvent.ModelChanged(current, available)
+        return AgentEvent.ModelChanged(current, choices(option))
+    }
+
+    /**
+     * The effort select (category "thought_level"). Levels depend on the model, so a full option list
+     * without one means the current model has no effort setting.
+     */
+    fun effort(configOptions: JsonElement?): AgentEvent.EffortChanged? {
+        if (configOptions !is JsonArray) return null
+        val option = select(configOptions, EFFORT) ?: return AgentEvent.EffortChanged(null, emptyList())
+        return AgentEvent.EffortChanged(option.str("currentValue"), choices(option))
     }
 
     /** Id of the model config option (to send to session/set_config_option), usually "model". */
-    fun modelOptionId(configOptions: JsonElement?): String? = modelOption(configOptions)?.str("id")
+    fun modelOptionId(configOptions: JsonElement?): String? = select(configOptions, MODEL)?.str("id")
 
-    private fun modelOption(configOptions: JsonElement?): JsonObject? = (configOptions as? JsonArray).orEmpty()
+    /** Id of the effort config option, usually "effort". */
+    fun effortOptionId(configOptions: JsonElement?): String? = select(configOptions, EFFORT)?.str("id")
+
+    private const val MODEL = "model"
+    private const val EFFORT = "thought_level"
+
+    private fun select(configOptions: JsonElement?, category: String): JsonObject? = (configOptions as? JsonArray).orEmpty()
         .filterIsInstance<JsonObject>()
-        .firstOrNull { it.str("category") == "model" && it.str("type") == "select" }
+        .firstOrNull { it.str("category") == category && it.str("type") == "select" }
+
+    private fun choices(option: JsonObject) = (option["options"] as? JsonArray).orEmpty().mapNotNull { o ->
+        (o as? JsonObject)?.let { SessionModel(it.str("value") ?: return@mapNotNull null, it.str("name").orEmpty(), it.str("description")) }
+    }
 
     /** `modes` from session/new, session/load, session/resume results. */
     fun modes(result: JsonObject): AgentEvent.ModeChanged? {

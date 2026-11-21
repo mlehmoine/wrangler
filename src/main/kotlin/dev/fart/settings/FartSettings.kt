@@ -27,6 +27,10 @@ class FartSettings : PersistentStateComponent<FartSettings.State> {
         /** The models the agent offered last time, so a chat can pick one before its agent starts. */
         @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2)
         var knownModels: MutableList<ModelBean> = mutableListOf()
+
+        /** The effort levels offered last time (they vary by model; empty lists are not remembered). */
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2)
+        var knownEfforts: MutableList<ModelBean> = mutableListOf()
     }
 
     @com.intellij.util.xmlb.annotations.Tag("model")
@@ -37,10 +41,15 @@ class FartSettings : PersistentStateComponent<FartSettings.State> {
     }
 
     var knownModels: List<dev.fart.agents.SessionModel>
-        get() = state.knownModels.map { dev.fart.agents.SessionModel(it.id, it.name, it.description) }
-        set(models) {
-            state.knownModels = models.mapTo(mutableListOf()) { m -> ModelBean().also { it.id = m.id; it.name = m.name; it.description = m.description } }
-        }
+        get() = state.knownModels.map(::fromBean)
+        set(models) { state.knownModels = models.mapTo(mutableListOf(), ::toBean) }
+
+    var knownEfforts: List<dev.fart.agents.SessionModel>
+        get() = state.knownEfforts.map(::fromBean)
+        set(efforts) { state.knownEfforts = efforts.mapTo(mutableListOf(), ::toBean) }
+
+    private fun fromBean(b: ModelBean) = dev.fart.agents.SessionModel(b.id, b.name, b.description)
+    private fun toBean(m: dev.fart.agents.SessionModel) = ModelBean().also { it.id = m.id; it.name = m.name; it.description = m.description }
 
     private var state = State()
     override fun getState(): State = state
