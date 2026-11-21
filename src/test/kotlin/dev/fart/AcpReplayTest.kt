@@ -109,6 +109,10 @@ class AcpReplayTest {
         assertTrue(chat.items.filterIsInstance<ChatItem.AssistantMsg>().none { it.streaming })
         assertEquals("auto", chat.currentMode)
         assertEquals(5, chat.modes.size)
+        // Models come from the session's config options, as the real adapter reports them.
+        assertEquals("default", chat.currentModel)
+        assertEquals("Default (Opus 5.5)", chat.models.first { it.id == "default" }.label)
+        assertTrue(chat.models.map { it.id }.containsAll(listOf("opus", "sonnet", "haiku")), chat.models.toString())
         assertEquals("Hello.txt creation and README read", chat.title)
         // The fake agent then closes the connection: the session ends cleanly.
         assertEquals(dev.fart.agents.EndReason.EXITED, (chat.session as SessionState.Ended).reason)

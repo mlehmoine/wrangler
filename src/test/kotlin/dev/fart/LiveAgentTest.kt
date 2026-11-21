@@ -14,6 +14,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.nio.file.Files
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -62,6 +63,37 @@ class LiveAgentTest {
             val text = synchronized(events) { events.filterIsInstance<AgentEvent.AssistantDelta>().joinToString("") { it.text } }
             assertTrue("pong" in text.lowercase(), text)
             assertTrue(synchronized(events) { events.any { it is AgentEvent.SessionEnded } })
+        } finally {
+            scope.cancel()
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    /** Lists the models and switches one (session/set_config_option); no prompt is sent. */
+    @Test fun realAdapterSwitchesModel() = runBlocking {
+        assumeTrue(System.getProperty("fart.liveAgent") == "true")
+        val npx = ClaudeCodeAdapter.npx() ?: error("npx not found")
+        val dir = Files.createTempDirectory("fart-live")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val session = withTimeout(120_000) {
+                AcpSession.launch(AcpCommand(npx.toString(), listOf("-y", ClaudeCodeAdapter.PACKAGE)), dir, System.getenv(), scope, null, agentId = ClaudeCodeAdapter.ID)
+            }
+            val events = mutableListOf<AgentEvent>()
+            scope.launch { session.events.collect { synchronized(events) { events += it } } }
+            val offered = withTimeout(30_000) {
+                while (synchronized(events) { events.none { it is AgentEvent.ModelChanged && !it.available.isNullOrEmpty() } }) kotlinx.coroutines.delay(50)
+                synchronized(events) { events.filterIsInstance<AgentEvent.ModelChanged>().first { !it.available.isNullOrEmpty() } }
+            }
+            println("models: current=${offered.currentModelId} offered=${offered.available!!.map { "${it.id}=${it.label}" }}")
+            // Not "opus": the adapter reports that as "default" while Default is Opus.
+            val target = offered.available!!.map { it.id }.firstOrNull { it == "haiku" } ?: offered.available!!.last().id
+            withTimeout(30_000) { session.setModel(target) }
+            kotlinx.coroutines.delay(500)
+            println("model events: " + synchronized(events) { events.filterIsInstance<AgentEvent.ModelChanged>().map { it.currentModelId } })
+            val last = synchronized(events) { events.filterIsInstance<AgentEvent.ModelChanged>().last() }
+            assertEquals(target, last.currentModelId)
+            session.stop()
         } finally {
             scope.cancel()
             dir.toFile().deleteRecursively()

@@ -78,6 +78,10 @@ sealed interface AgentEvent {
     @Serializable @SerialName("usage")
     data class Usage(val usedTokens: Long, val contextSize: Long, val cost: String? = null, override val t: Long = now()) : AgentEvent
 
+    /** The model the session uses ([currentModelId]) and, when known, every model it offers. */
+    @Serializable @SerialName("model")
+    data class ModelChanged(val currentModelId: String, val available: List<SessionModel>? = null, override val t: Long = now()) : AgentEvent
+
     @Serializable @SerialName("mode")
     data class ModeChanged(val currentModeId: String, val available: List<SessionMode>? = null, override val t: Long = now()) : AgentEvent
 
@@ -123,6 +127,12 @@ sealed interface AgentEvent {
 }
 
 @Serializable data class SessionMode(val id: String, val name: String, val description: String? = null)
+
+@Serializable data class SessionModel(val id: String, val name: String, val description: String? = null) {
+    /** "Default (recommended)" says nothing about which model it is; its description does ("Opus 5.5"). */
+    val label: String get() =
+        if (id == "default" && !description.isNullOrBlank()) "Default (${description})" else name
+}
 
 /** Modes the Claude Code ACP adapter offers, for choosing one before a session has reported its own list. */
 object SessionModes {

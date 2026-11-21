@@ -26,6 +26,7 @@ import dev.fart.actions.FartActions
 import dev.fart.agents.SessionManager
 import dev.fart.agents.SessionMode
 import dev.fart.agents.SessionModes
+import dev.fart.agents.SessionModel
 import dev.fart.agents.SessionState
 import dev.fart.tasks.FartModel
 import dev.fart.tasks.TaskRecord
@@ -72,6 +73,11 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         toolTipText = "Agent permission mode"
     }
     private var updatingModes = false
+    /** The model in use (or that the next session starts with); any offered model can be picked at any time. */
+    private val modelCombo = ComboBox<SessionModel>().apply {
+        renderer = textListCellRenderer { it?.label ?: "" }
+        toolTipText = "Model"
+    }
     /** Which agent the next session uses; switchable only while no agent is running. */
     private val agentCombo = ComboBox<Pair<String, String>>().apply {
         renderer = textListCellRenderer { it?.second ?: "" }
@@ -97,7 +103,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             add(JPanel(BorderLayout()).apply { isOpaque = false; add(title, BorderLayout.NORTH); add(subtitle, BorderLayout.SOUTH) }, BorderLayout.CENTER)
             add(JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
                 isOpaque = false
-                add(accountLabel); add(statusLabel); add(agentCombo); add(modeCombo)
+                add(accountLabel); add(statusLabel); add(agentCombo); add(modelCombo); add(modeCombo)
                 add(button("Open in IDE", AllIcons.Actions.MoveToWindow) { task()?.let { FartActions.openInIde(project, it) } })
                 add(button("Terminal", AllIcons.Nodes.Console) { task()?.let { FartActions.openTerminal(project, it) } })
                 add(button("New Session", AllIcons.General.Add) { sessions.newSession(taskId) })
@@ -133,6 +139,9 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         reloadAgents()
         modeCombo.addActionListener {
             if (!updatingModes) (modeCombo.selectedItem as? SessionMode)?.let { sessions.setMode(taskId, it.id) }
+        }
+        modelCombo.addActionListener {
+            if (!updatingModes) (modelCombo.selectedItem as? SessionModel)?.let { sessions.setModel(taskId, it.id) }
         }
         object : DumbAwareAction() {
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
@@ -185,6 +194,19 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             modeCombo.selectedItem = modes.firstOrNull { it.id == selectedId }
             modeCombo.isEnabled = true
             modeCombo.toolTipText = if (s.session.running) "Agent permission mode" else "Permission mode the agent starts in"
+
+            val models = sessions.availableModels(s)
+            val shownModels = (0 until modelCombo.itemCount).map { modelCombo.getItemAt(it) }
+            if (shownModels != models) { modelCombo.removeAllItems(); models.forEach(modelCombo::addItem) }
+            val modelId = if (s.session.running && s.currentModel != null) s.currentModel
+                else sessions.preferredModel(taskId) ?: "default"
+            val selected = models.firstOrNull { it.id == modelId }
+            modelCombo.selectedItem = selected
+            modelCombo.isVisible = models.isNotEmpty()
+            modelCombo.toolTipText = listOfNotNull(
+                if (s.session.running) "Model" else "Model the agent starts with",
+                selected?.description?.takeIf { selected.id != "default" },
+            ).joinToString(": ")
         } finally {
             updatingModes = false
         }

@@ -128,6 +128,22 @@ class AcpSession private constructor(
         permissions.remove(requestId)?.complete(optionId)
     }
 
+    /** Id of the model config option, learned from the agent's config options. */
+    @Volatile private var modelOptionId: String = "model"
+
+    private fun emitConfigOptions(configOptions: JsonElement?) {
+        AcpUpdates.modelOptionId(configOptions)?.let { modelOptionId = it }
+        AcpUpdates.model(configOptions)?.let(::emit)
+    }
+
+    override suspend fun setModel(modelId: String) {
+        val result = rpc.request("session/set_config_option", buildJsonObject {
+            put("sessionId", sessionId); put("configId", modelOptionId); put("value", modelId)
+        }) as? JsonObject
+        if (AcpUpdates.model(result?.get("configOptions")) != null) emitConfigOptions(result?.get("configOptions"))
+        else emit(AgentEvent.ModelChanged(modelId))
+    }
+
     override suspend fun setMode(modeId: String) {
         rpc.request("session/set_mode", buildJsonObject { put("sessionId", sessionId); put("modeId", modeId) })
         emit(AgentEvent.ModeChanged(modeId))
@@ -197,6 +213,7 @@ class AcpSession private constructor(
         sessionId = result.str("sessionId") ?: throw RpcException(-32603, "session/new returned no sessionId")
         emit(AgentEvent.SessionStarted(sessionId, agentId))
         AcpUpdates.modes(result)?.let(::emit)
+        emitConfigOptions(result["configOptions"])
     }
 
     /** Prefers `session/resume` (no replay; we have our own log), else `session/load` with replay suppressed. */
@@ -214,6 +231,7 @@ class AcpSession private constructor(
         }
         emit(AgentEvent.SessionStarted(id, agentId, resumed = true))
         (result as? JsonObject)?.let { AcpUpdates.modes(it) }?.let(::emit)
+        emitConfigOptions((result as? JsonObject)?.get("configOptions"))
     }
 
     companion object {

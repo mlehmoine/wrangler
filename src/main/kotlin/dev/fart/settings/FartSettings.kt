@@ -23,7 +23,24 @@ class FartSettings : PersistentStateComponent<FartSettings.State> {
          * Empty = leave it to the agent.
          */
         var defaultModeId: String = SessionModes.AUTO
+
+        /** The models the agent offered last time, so a chat can pick one before its agent starts. */
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2)
+        var knownModels: MutableList<ModelBean> = mutableListOf()
     }
+
+    @com.intellij.util.xmlb.annotations.Tag("model")
+    class ModelBean {
+        var id: String = ""
+        var name: String = ""
+        var description: String? = null
+    }
+
+    var knownModels: List<dev.fart.agents.SessionModel>
+        get() = state.knownModels.map { dev.fart.agents.SessionModel(it.id, it.name, it.description) }
+        set(models) {
+            state.knownModels = models.mapTo(mutableListOf()) { m -> ModelBean().also { it.id = m.id; it.name = m.name; it.description = m.description } }
+        }
 
     private var state = State()
     override fun getState(): State = state

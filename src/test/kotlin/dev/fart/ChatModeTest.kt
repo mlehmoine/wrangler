@@ -28,6 +28,7 @@ class ChatModeTest : BasePlatformTestCase() {
     /** Starts every session in Manual, like the Claude adapter sometimes does, and records mode switches. */
     private class FakeAdapter : AgentAdapter {
         val switches: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val modelSwitches: MutableList<String> = Collections.synchronizedList(mutableListOf())
         var sessions = 0
         override val id = "fake"
         override val displayName = "Fake"
@@ -41,12 +42,14 @@ class ChatModeTest : BasePlatformTestCase() {
             val channel = Channel<AgentEvent>(Channel.UNLIMITED)
             channel.send(AgentEvent.SessionStarted(sid, id))
             channel.send(AgentEvent.ModeChanged("default", SessionModes.CLAUDE))
+            channel.send(AgentEvent.ModelChanged("default", MODELS))
             return object : AgentSession {
                 override val sessionId = sid
                 override val events = channel.receiveAsFlow()
                 override suspend fun sendPrompt(text: String) {}
                 override suspend fun answerPermission(requestId: String, optionId: String?) {}
                 override suspend fun setMode(modeId: String) { switches += modeId; channel.send(AgentEvent.ModeChanged(modeId)) }
+                override suspend fun setModel(modelId: String) { modelSwitches += modelId; channel.send(AgentEvent.ModelChanged(modelId)) }
                 override suspend fun interrupt() {}
                 override suspend fun stop() {
                     if (channel.isClosedForSend) return
@@ -57,6 +60,14 @@ class ChatModeTest : BasePlatformTestCase() {
     }
 
     private val fake = FakeAdapter()
+
+    companion object {
+        val MODELS = listOf(
+            dev.fart.agents.SessionModel("default", "Default (recommended)", "Opus 5.5"),
+            dev.fart.agents.SessionModel("sonnet", "Sonnet 5.5", "Most efficient for simpler tasks"),
+            dev.fart.agents.SessionModel("haiku", "Haiku 5.5", "Fastest for quick answers"),
+        )
+    }
     private lateinit var task: TaskRecord
     private val sessions get() = SessionManager.getInstance(project)
 
@@ -71,6 +82,7 @@ class ChatModeTest : BasePlatformTestCase() {
         try {
             runBlocking { withTimeout(10_000) { sessions.stopNow(task.id) } }
             FartSettings.getInstance().state.defaultModeId = SessionModes.AUTO
+            FartSettings.getInstance().knownModels = emptyList()
         } finally {
             super.tearDown()
         }
@@ -122,5 +134,31 @@ class ChatModeTest : BasePlatformTestCase() {
         } finally {
             page.disposeUIResources()
         }
+    }
+
+    private fun currentModel(expected: String): String? = runBlocking {
+        withTimeoutOrNull(5_000) { sessions.chat(task.id).state.first { it.currentModel == expected } }
+        sessions.chat(task.id).state.value.currentModel
+    }
+
+    fun testModelIsShownAndKeptAcrossSessions() {
+        startAndWait()
+        assertEquals("default", currentModel("default"))     // agent's default: no switch
+        assertEquals(emptyList<String>(), fake.modelSwitches)
+        assertEquals("Default (Opus 5.5)", sessions.chat(task.id).state.value.models.first().label)
+        assertEquals(MODELS, FartSettings.getInstance().knownModels)   // remembered for chats that haven't started
+
+        runBlocking { sessions.setModel(task.id, "sonnet").join() }     // while running: applied now
+        assertEquals("sonnet", currentModel("sonnet"))
+        runBlocking { sessions.newSession(task.id).join() }             // next session starts on the default again
+        assertEquals(listOf("sonnet", "sonnet"), fake.modelSwitches)
+        assertEquals("sonnet", currentModel("sonnet"))
+    }
+
+    fun testModelChosenBeforeStartIsApplied() {
+        runBlocking { sessions.setModel(task.id, "haiku").join() }
+        startAndWait()
+        assertEquals(listOf("haiku"), fake.modelSwitches)
+        assertEquals("haiku", currentModel("haiku"))
     }
 }

@@ -43,6 +43,8 @@ interface AgentSession {
     suspend fun sendPrompt(text: String)
     suspend fun answerPermission(requestId: String, optionId: String?)
     suspend fun setMode(modeId: String)
+    /** Switches the model for the rest of the session. */
+    suspend fun setModel(modelId: String) { throw UnsupportedOperationException("This agent can't switch models") }
     suspend fun interrupt()
     suspend fun stop()
 }

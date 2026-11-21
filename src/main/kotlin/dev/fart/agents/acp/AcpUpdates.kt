@@ -5,6 +5,7 @@ import dev.fart.agents.FileDiff
 import dev.fart.agents.PermissionOption
 import dev.fart.agents.PlanItem
 import dev.fart.agents.SessionMode
+import dev.fart.agents.SessionModel
 import dev.fart.agents.ToolStatus
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -42,6 +43,7 @@ object AcpUpdates {
         "plan_update" -> listOf(AgentEvent.PlanUpdated(planEntries((update["plan"] as? JsonObject)?.get("entries"))))
         "plan_removed" -> listOf(AgentEvent.PlanUpdated(emptyList()))
         "current_mode_update" -> listOfNotNull(update.str("currentModeId")?.let { AgentEvent.ModeChanged(it) })
+        "config_option_update" -> listOfNotNull(model(update["configOptions"]))
         "session_info_update" -> listOfNotNull(update.str("title")?.let { AgentEvent.TitleChanged(it) })
         "usage_update" -> listOf(
             AgentEvent.Usage(
@@ -111,6 +113,26 @@ object AcpUpdates {
         }
         else -> null
     }
+
+    /**
+     * The model select among session config options (`configOptions` in session/new, resume, load and
+     * set_config_option results, and in `config_option_update`): the option whose category is "model".
+     */
+    fun model(configOptions: JsonElement?): AgentEvent.ModelChanged? {
+        val option = modelOption(configOptions) ?: return null
+        val current = option.str("currentValue") ?: return null
+        val available = (option["options"] as? JsonArray).orEmpty().mapNotNull { o ->
+            (o as? JsonObject)?.let { SessionModel(it.str("value") ?: return@mapNotNull null, it.str("name").orEmpty(), it.str("description")) }
+        }
+        return AgentEvent.ModelChanged(current, available)
+    }
+
+    /** Id of the model config option (to send to session/set_config_option), usually "model". */
+    fun modelOptionId(configOptions: JsonElement?): String? = modelOption(configOptions)?.str("id")
+
+    private fun modelOption(configOptions: JsonElement?): JsonObject? = (configOptions as? JsonArray).orEmpty()
+        .filterIsInstance<JsonObject>()
+        .firstOrNull { it.str("category") == "model" && it.str("type") == "select" }
 
     /** `modes` from session/new, session/load, session/resume results. */
     fun modes(result: JsonObject): AgentEvent.ModeChanged? {

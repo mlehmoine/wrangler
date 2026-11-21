@@ -57,6 +57,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         @Volatile var session: AgentSession? = null
         /** Id of the session that last reported its available modes, so a new session isn't judged by the old one's. */
         val modesReportedBy = MutableStateFlow<String?>(null)
+        /** Same, for the models. */
+        val modelsReportedBy = MutableStateFlow<String?>(null)
         var collector: Job? = null
         private val pendingLog = ArrayList<AgentEvent>()
         private var lastTurnEndedAt: Long? = null
@@ -78,6 +80,10 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             val s = reducer.apply(e)
             _state.value = s
             if (e is AgentEvent.ModeChanged && e.available != null) modesReportedBy.value = session?.sessionId
+            if (e is AgentEvent.ModelChanged && !e.available.isNullOrEmpty()) {
+                modelsReportedBy.value = session?.sessionId
+                dev.fart.settings.FartSettings.getInstance().knownModels = e.available
+            }
             session?.sessionId?.let { sid ->
                 synchronized(pendingLog) {
                     pendingLog += e
@@ -155,6 +161,41 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         if (chat.state.value.currentMode == modeId) return@launch
         runCatching { session.setMode(modeId) }.onFailure {
             chat.accept(AgentEvent.Error("Couldn't change mode: ${it.message}"))
+        }
+    }
+
+    /**
+     * The user picked a model for this chat. Remembered for the task, applied now if an agent is running,
+     * otherwise when the next session starts.
+     */
+    fun setModel(taskId: String, modelId: String) = scope.launch {
+        tasks.updateTask(taskId, touch = false) { this.modelId = modelId }
+        val chat = chats[taskId] ?: return@launch
+        val session = chat.session?.takeIf { chat.state.value.session.running } ?: return@launch
+        if (chat.state.value.currentModel == modelId) return@launch
+        runCatching { session.setModel(modelId) }.onFailure {
+            chat.accept(AgentEvent.Error("Couldn't change model: ${it.message}"))
+        }
+    }
+
+    /** The chat's own model choice; null = whatever the agent defaults to. */
+    fun preferredModel(taskId: String): String? = tasks.model.value.task(taskId)?.modelId
+
+    /** Models a chat can choose from: what its session reported, else what an agent offered last time. */
+    fun availableModels(state: ChatState): List<SessionModel> =
+        state.models.ifEmpty { dev.fart.settings.FartSettings.getInstance().knownModels }
+
+    private suspend fun applyPreferredModel(taskId: String, chat: TaskChat, session: AgentSession) {
+        val wanted = preferredModel(taskId) ?: return
+        withTimeoutOrNull(5.seconds) { chat.modelsReportedBy.first { it == session.sessionId } } ?: return
+        val state = chat.state.value
+        if (state.currentModel == wanted) return
+        val model = state.models.firstOrNull { it.id == wanted } ?: run {
+            chat.accept(AgentEvent.Note("The model this chat used ($wanted) isn't offered any more; using ${state.models.firstOrNull { it.id == state.currentModel }?.label ?: "the agent's default"}."))
+            return
+        }
+        runCatching { session.setModel(wanted) }.onFailure {
+            chat.accept(AgentEvent.Error("Couldn't switch to ${model.label}: ${it.message}"))
         }
     }
 
@@ -239,6 +280,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             chat.session = session
             chat.collector = scope.launch { session.events.collect { chat.accept(it) } }
             applyPreferredMode(taskId, chat, session)
+            applyPreferredModel(taskId, chat, session)
             session
         }
     }
