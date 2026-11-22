@@ -46,6 +46,15 @@ class FartStartupActivity : ProjectActivity {
                         val changes = service.ops.changes(java.nio.file.Path.of(task.worktreePath), dev.fart.git.CompareWith.Head)
                         log.warn("FART-DEBUG uncommitted changes: ${dev.fart.ui.WorktreeViews.summary(changes.files)}")
                         dev.fart.ui.WorktreeViews.showChanges(project, task, dev.fart.git.CompareWith.Head)
+                        com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Fart")?.show()
+                        service.scope.launch {
+                            delay(2_000)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+                                val panel = com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Fart")
+                                    ?.contentManager?.contents?.firstOrNull()?.component as? dev.fart.ui.TaskTreePanel
+                                log.warn("FART-DEBUG task list rows:\n" + (panel?.debugRows()?.joinToString("\n") ?: "(no panel)"))
+                            }
+                        }
                         val editors = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).allEditors
                             .filterIsInstance<dev.fart.ui.WorktreeChangesEditor>()
                         log.warn("FART-DEBUG changes tab opened: ${editors.size} editor(s)")

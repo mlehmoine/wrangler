@@ -649,6 +649,12 @@ Fart                                  [+] [📁] [⧉ Open in IDE] [⚙]
 - **Tooltip:** branch, base, ticket link, plan progress (4/7), current activity, git
   summary (3 changed · ↑2 · base moved), task info reported by the setup script (§3.7).
 - **Double-click / Enter:** open (or focus) the task's chat tab in the editor area.
+- **Status details:** each task has a caret that shows or hides rows under it: what the
+  agent is doing (current tool and the turn's elapsed time) or what it is waiting on (your
+  approval, your reply, a failed agent or setup), plan progress, its last reply when it's
+  waiting on you, the branch's git state (uncommitted, ahead/behind base) and warnings.
+  Shown by default; Expand All / Collapse All in the toolbar. Rows update in place, so the
+  working spinner animates smoothly.
 - **Toolbar:** New Task, New Folder, Open in IDE, filter (Active / Archived / All),
   settings.
 - **Context menu:** the lifecycle actions in §3.6, plus "Compare with base" (delegates to

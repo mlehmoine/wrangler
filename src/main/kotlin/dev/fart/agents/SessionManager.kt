@@ -36,7 +36,17 @@ data class AgentStatus(
     /** What it's doing right now, e.g. "Running ls". */
     val activity: String? = null,
     val lastTurnEndedAt: Long? = null,
+    /** When the current turn started, while one runs. */
+    val turnStartedAt: Long? = null,
+    /** Plan progress from the agent's todo list: (completed, total, the step in progress or next). */
+    val plan: PlanProgress? = null,
+    /** The first line of the agent's last reply's final paragraph — usually its question or summary. */
+    val lastReply: String? = null,
+    /** The latest error shown in the chat, when the session failed. */
+    val error: String? = null,
 )
+
+data class PlanProgress(val done: Int, val total: Int, val current: String?)
 
 /**
  * Owns the agent sessions of a repository: at most one running session per task (DESIGN §2), the per-session
@@ -122,7 +132,16 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                     ?.let { (it as ChatItem.ToolCard).title } ?: "Thinking"
                 else -> null
             }
-            tasks.setAgentStatus(taskId, AgentStatus(st.session, activity, lastTurnEndedAt))
+            tasks.setAgentStatus(taskId, AgentStatus(
+                state = st.session,
+                activity = activity,
+                lastTurnEndedAt = lastTurnEndedAt,
+                turnStartedAt = st.turnStartedAt,
+                plan = planProgress(st.plan),
+                lastReply = st.items.lastOrNull { it is ChatItem.AssistantMsg }?.let { lastReplyLine((it as ChatItem.AssistantMsg).markdown) },
+                error = (st.session as? SessionState.Ended)?.takeIf { it.reason == EndReason.FAILED }
+                    ?.let { ended -> ended.message ?: st.items.lastOrNull { it is ChatItem.SystemNote && it.error }?.let { (it as ChatItem.SystemNote).text } },
+            ))
         }
     }
 
@@ -365,6 +384,21 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
 
     companion object {
         private val LOG = logger<SessionManager>()
+
+        internal fun planProgress(plan: List<PlanItem>): PlanProgress? {
+            if (plan.isEmpty()) return null
+            val done = plan.count { it.status == "completed" }
+            val current = plan.firstOrNull { it.status == "in_progress" } ?: plan.firstOrNull { it.status != "completed" }
+            return PlanProgress(done, plan.size, current?.text)
+        }
+
+        /** First line of the last paragraph, without Markdown decoration, at most 140 characters. */
+        internal fun lastReplyLine(markdown: String): String? {
+            val paragraph = markdown.trim().split(Regex("\\n\\s*\\n")).lastOrNull { it.isNotBlank() } ?: return null
+            val line = paragraph.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("```") } ?: return null
+            val plain = line.replace(Regex("^(#+|[-*+]|\\d+\\.)\\s+"), "").replace(Regex("\\*\\*|__|`"), "").trim()
+            return if (plain.length <= 140) plain else plain.take(139).trimEnd() + "…"
+        }
         fun getInstance(project: Project): SessionManager = FartProject.getInstance(project).context.sessions
     }
 }

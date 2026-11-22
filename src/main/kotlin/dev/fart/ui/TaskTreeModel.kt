@@ -12,6 +12,8 @@ sealed interface TreeItem {
     data class Task(val task: TaskRecord) : TreeItem
     data class Unmanaged(val worktrees: List<WorktreeInfo>) : TreeItem
     data class UnmanagedWorktree(val worktree: WorktreeInfo) : TreeItem
+    /** A row of a task's status details, under the task (its caret shows or hides them). */
+    data class Detail(val task: TaskRecord, val index: Int, val line: DetailLine) : TreeItem
 }
 
 object TaskTreeModel {

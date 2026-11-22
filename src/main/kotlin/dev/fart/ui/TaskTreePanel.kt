@@ -57,6 +57,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
             return when (val item = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
                 is TreeItem.Task -> TaskTooltip.html(item.task, fartModel)
                 is TreeItem.UnmanagedWorktree -> "${item.worktree.path}<br>Created outside Fart — right-click to adopt"
+                is TreeItem.Detail -> item.line.text
                 else -> null
             }
         }
@@ -67,6 +68,8 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
         tree.showsRootHandles = true
         tree.selectionModel.selectionMode = TreeSelectionModel.DISCONTIGUOUS_TREE_SELECTION
         tree.cellRenderer = Renderer()
+        // Lets the "working" spinner animate on its own timer instead of only when the row happens to repaint.
+        tree.putClientProperty(com.intellij.ui.AnimatedIcon.ANIMATION_IN_RENDERER_ALLOWED, true)
         javax.swing.ToolTipManager.sharedInstance().registerComponent(tree)
         TreeSpeedSearch.installOn(tree, false) { path ->
             when (val o = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
@@ -84,7 +87,14 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
             override fun treeCollapsed(e: TreeExpansionEvent) = onExpansion(e, false)
         })
 
-        val toolbarGroup = ActionManager.getInstance().getAction("Fart.ToolWindow.Toolbar") as DefaultActionGroup
+        val actions = com.intellij.ide.CommonActionsManager.getInstance()
+        val expander = com.intellij.ide.DefaultTreeExpander(tree)
+        val toolbarGroup = DefaultActionGroup().apply {
+            add(ActionManager.getInstance().getAction("Fart.ToolWindow.Toolbar"))
+            addSeparator()
+            add(actions.createExpandAllAction(expander, tree))
+            add(actions.createCollapseAllAction(expander, tree))
+        }
         val toolbar = ActionManager.getInstance().createActionToolbar(ActionPlaces.TOOLWINDOW_TOOLBAR_BAR, toolbarGroup, true)
         toolbar.targetComponent = this
         setToolbar(toolbar.component)
@@ -95,43 +105,94 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
         uiScope.launch(Dispatchers.EDT) {
             service.model.combine(view.filter) { m, f -> m to f }.collect { (m, f) -> rebuild(m, f) }
         }
+        // While an agent works, its detail row shows the turn's elapsed time: refresh it every second.
+        uiScope.launch(Dispatchers.EDT) {
+            while (true) {
+                kotlinx.coroutines.delay(1_000)
+                if (fartModel.agents.values.any { it.state is dev.fart.agents.SessionState.Working }) rebuild(fartModel, view.filter.value)
+            }
+        }
         com.intellij.openapi.util.Disposer.register(parent) { uiScope.cancel() }
     }
 
     private fun kotlinx.coroutines.CoroutineScope.childScope() =
         kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.SupervisorJob(coroutineContext[kotlinx.coroutines.Job]))
 
+    /** The visible rows as text, indented by depth (dev-only smoke check). */
+    internal fun debugRows(): List<String> = (0 until tree.rowCount).map { row ->
+        val path = tree.getPathForRow(row)
+        val text = when (val o = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
+            is TreeItem.Task -> o.task.name + " [" + fartModel.status(o.task).label + "]" + if (tree.isExpanded(path)) " ▾" else " ▸"
+            is TreeItem.Detail -> o.line.kind.name + ": " + o.line.text
+            is TreeItem.Folder -> "Folder " + o.folder.name
+            else -> o.toString()
+        }
+        "  ".repeat(path.pathCount - 2) + text
+    }
+
     // ---- Data for actions ---------------------------------------------------------------
 
     override fun uiDataSnapshot(sink: DataSink) {
         val items = tree.selectionPaths.orEmpty().mapNotNull { (it.lastPathComponent as? DefaultMutableTreeNode)?.userObject }
-        sink[FartDataKeys.TASKS] = items.filterIsInstance<TreeItem.Task>().map { it.task }
+        sink[FartDataKeys.TASKS] = items.mapNotNull {
+            when (it) {
+                is TreeItem.Task -> it.task
+                is TreeItem.Detail -> it.task   // a status row acts for its task
+                else -> null
+            }
+        }.distinctBy { it.id }
         items.filterIsInstance<TreeItem.Folder>().singleOrNull()?.let { sink[FartDataKeys.FOLDER] = it.folder }
         items.filterIsInstance<TreeItem.UnmanagedWorktree>().singleOrNull()?.let { sink[FartDataKeys.UNMANAGED] = it.worktree }
     }
 
     // ---- Rebuild preserving selection ---------------------------------------------------
 
+    /** The tree's nodes for [m]: folders → tasks → status details; unmanaged worktrees. */
+    private fun buildNodes(m: FartModel, filter: TaskFilter): List<DefaultMutableTreeNode> {
+        fun taskNode(t: dev.fart.tasks.TaskRecord) = DefaultMutableTreeNode(TreeItem.Task(t)).apply {
+            TaskDetails.lines(t, m).forEachIndexed { i, line -> add(DefaultMutableTreeNode(TreeItem.Detail(t, i, line))) }
+        }
+        return TaskTreeModel.build(m, filter, scopedWorktree).map { item ->
+            when (item) {
+                is TreeItem.Folder -> DefaultMutableTreeNode(item).apply { item.tasks.forEach { add(taskNode(it)) } }
+                is TreeItem.Task -> taskNode(item.task)
+                is TreeItem.Unmanaged -> DefaultMutableTreeNode(item).apply { item.worktrees.forEach { add(DefaultMutableTreeNode(TreeItem.UnmanagedWorktree(it))) } }
+                else -> DefaultMutableTreeNode(item)
+            }
+        }
+    }
+
+    /** Node keys in tree order with their depth: equal shapes can be updated in place. */
+    private fun shape(nodes: List<DefaultMutableTreeNode>): List<String?> = nodes.flatMap { n ->
+        TreeUtil.treeNodeTraverser(n).filter(DefaultMutableTreeNode::class.java).map { "${it.level}:${key(it.userObject)}" }.toList()
+    }
+
     private fun rebuild(m: FartModel, filter: TaskFilter) {
         fartModel = m
-        val selected = tree.selectionPaths.orEmpty().mapNotNull { key((it.lastPathComponent as? DefaultMutableTreeNode)?.userObject) }.toSet()
+        val nodes = buildNodes(m, filter)
+        val current = (0 until root.childCount).map { root.getChildAt(it) as DefaultMutableTreeNode }
         rebuilding = true
         try {
-            root.removeAllChildren()
-            for (item in TaskTreeModel.build(m, filter, scopedWorktree)) {
-                val node = DefaultMutableTreeNode(item)
-                when (item) {
-                    is TreeItem.Folder -> item.tasks.forEach { node.add(DefaultMutableTreeNode(TreeItem.Task(it))) }
-                    is TreeItem.Unmanaged -> item.worktrees.forEach { node.add(DefaultMutableTreeNode(TreeItem.UnmanagedWorktree(it))) }
-                    else -> {}
+            if (shape(nodes) == shape(current)) {
+                // Same rows: swap in the new data and repaint them, keeping selection, expansion and scroll as they are.
+                // (A full reload on every status update made the tree flicker and the spinner stutter.)
+                val fresh = nodes.flatMap { TreeUtil.treeNodeTraverser(it).filter(DefaultMutableTreeNode::class.java).toList() }
+                val old = current.flatMap { TreeUtil.treeNodeTraverser(it).filter(DefaultMutableTreeNode::class.java).toList() }
+                old.zip(fresh).forEach { (o, n) ->
+                    if (o.userObject != n.userObject) { o.userObject = n.userObject; treeModel.nodeChanged(o) }
                 }
-                root.add(node)
+                return
             }
+            val selected = tree.selectionPaths.orEmpty().mapNotNull { key((it.lastPathComponent as? DefaultMutableTreeNode)?.userObject) }.toSet()
+            root.removeAllChildren()
+            nodes.forEach(root::add)
             treeModel.reload()
-            for (i in 0 until root.childCount) {
-                val node = root.getChildAt(i) as DefaultMutableTreeNode
+            // Folders as saved; tasks show their details unless the user hid them; the unmanaged group open.
+            TreeUtil.treeNodeTraverser(root).filter(DefaultMutableTreeNode::class.java).toList().forEach { node ->
                 val expand = when (val o = node.userObject) {
                     is TreeItem.Folder -> o.folder.expanded
+                    is TreeItem.Task -> o.task.id !in view.collapsedTasks && (node.parent as? DefaultMutableTreeNode)
+                        ?.let { p -> (p.userObject as? TreeItem.Folder)?.folder?.expanded ?: true } ?: true
                     is TreeItem.Unmanaged -> true
                     else -> false
                 }
@@ -149,13 +210,26 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
         is TreeItem.Task -> "t:" + o.task.id
         is TreeItem.Folder -> "f:" + o.folder.id
         is TreeItem.UnmanagedWorktree -> "w:" + o.worktree.path
+        is TreeItem.Detail -> "d:" + o.task.id + ":" + o.index + ":" + o.line.kind
+        is TreeItem.Unmanaged -> "unmanaged"
         else -> null
     }
 
     private fun onExpansion(e: TreeExpansionEvent, expanded: Boolean) {
         if (rebuilding) return
         val o = (e.path.lastPathComponent as? DefaultMutableTreeNode)?.userObject
-        if (o is TreeItem.Folder) service.setFolderExpanded(o.folder.id, expanded)
+        when (o) {
+            is TreeItem.Folder -> {
+                service.setFolderExpanded(o.folder.id, expanded)
+                // Opening a folder shows its tasks' details too, except those the user hid.
+                if (expanded) (e.path.lastPathComponent as DefaultMutableTreeNode).children().toList()
+                    .filterIsInstance<DefaultMutableTreeNode>()
+                    .filter { (it.userObject as? TreeItem.Task)?.task?.id?.let { id -> id !in view.collapsedTasks } == true }
+                    .forEach { tree.expandPath(TreePath(it.path)) }
+            }
+            is TreeItem.Task -> if (expanded) view.collapsedTasks.remove(o.task.id) else view.collapsedTasks.add(o.task.id)
+            else -> {}
+        }
     }
 
     // ---- Interaction --------------------------------------------------------------------
@@ -168,8 +242,12 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
     }
 
     private fun openSelected(): Boolean {
-        val task = (tree.selectionPath?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? TreeItem.Task ?: return false
-        dev.fart.ui.chat.ChatFiles.getInstance(project).open(task.task)
+        val task = when (val o = (tree.selectionPath?.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
+            is TreeItem.Task -> o.task
+            is TreeItem.Detail -> o.task
+            else -> return false
+        }
+        dev.fart.ui.chat.ChatFiles.getInstance(project).open(task)
         return true
     }
 
@@ -223,6 +301,23 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
                 is TreeItem.Unmanaged -> {
                     icon = com.intellij.icons.AllIcons.Vcs.Branch
                     append("Unmanaged worktrees", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                }
+                is TreeItem.Detail -> {
+                    val line = o.line
+                    icon = when (line.kind) {
+                        DetailLine.Kind.WAITING -> com.intellij.icons.AllIcons.General.User
+                        DetailLine.Kind.AGENT -> com.intellij.icons.AllIcons.Nodes.Console
+                        DetailLine.Kind.PLAN -> com.intellij.icons.AllIcons.Actions.ListFiles
+                        DetailLine.Kind.REPLY -> com.intellij.icons.AllIcons.Toolwindows.ToolWindowMessages
+                        DetailLine.Kind.GIT -> com.intellij.icons.AllIcons.Vcs.Branch
+                        DetailLine.Kind.WARNING -> com.intellij.icons.AllIcons.General.Warning
+                    }
+                    val attrs = when (line.kind) {
+                        DetailLine.Kind.WAITING -> SimpleTextAttributes.REGULAR_ATTRIBUTES
+                        DetailLine.Kind.WARNING -> SimpleTextAttributes.ERROR_ATTRIBUTES
+                        else -> SimpleTextAttributes.GRAYED_ATTRIBUTES
+                    }
+                    append(line.text, attrs)
                 }
                 is TreeItem.UnmanagedWorktree -> {
                     icon = com.intellij.icons.AllIcons.Nodes.Folder

@@ -108,6 +108,15 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
 
     private val root = JPanel(BorderLayout())
 
+    /** Focus moving into this chat (the message box, the transcript) means you're reading it. */
+    internal val focusWatcher = java.beans.PropertyChangeListener { e ->
+        val owner = e.newValue as? java.awt.Component ?: return@PropertyChangeListener
+        if (javax.swing.SwingUtilities.isDescendingFrom(owner, root)) markReadIfUnread()
+    }
+
+    private var lastSession: SessionState? = null
+
+
     init {
         val header = JPanel(BorderLayout()).apply {
             border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(JBUI.CurrentTheme.ToolWindow.headerBorderBackground()), JBUI.Borders.empty(6, 10))
@@ -170,6 +179,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         }, this)
 
         @OptIn(FlowPreview::class)
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner", focusWatcher)
         scope.launch { chat.state.sample(33).collect { s -> chatState.value = s; updateFromChat(s) } }
         scope.launch { tasks.model.map { it.task(taskId) to it }.distinctUntilChanged().collect { (t, m) -> updateHeader(t, m) } }
         updateFromChat(chat.state.value)
@@ -240,7 +250,26 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         }
     }
 
+    /** Whether you can see this chat: its tab is showing in the IDE window you're using. */
+    private fun inView(): Boolean = root.isShowing && javax.swing.SwingUtilities.getWindowAncestor(root)?.isActive == true
+
+    /** Marks the task read, but only when it's unread, so focus changes don't churn the task list. */
+    private fun markReadIfUnread() {
+        val model = tasks.model.value
+        val t = model.task(taskId) ?: return
+        if (model.status(t) == dev.fart.tasks.TaskStatus.DONE_UNREAD) tasks.markRead(taskId)
+    }
+
     private fun updateFromChat(s: ChatState) {
+        // A turn that finishes while you're looking at the chat has been seen: don't flag it unread.
+        if (lastSession?.busy == true && s.session is SessionState.Idle && inView()) {
+            scope.launch {
+                // The finished-turn time is recorded as the event is handled; mark read after it.
+                kotlinx.coroutines.delay(100)
+                if (inView()) markReadIfUnread()
+            }
+        }
+        lastSession = s.session
         updateModes(s)
         agentCombo.isEnabled = !s.session.running
         accountLabel.text = s.account?.let { a ->
@@ -308,5 +337,8 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     override fun selectNotify() { tasks.markRead(taskId); if (!chatState.value.session.running) reloadAgents() }
     override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
     override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
-    override fun dispose() { scope.cancel() }
+    override fun dispose() {
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().removePropertyChangeListener("focusOwner", focusWatcher)
+        scope.cancel()
+    }
 }
