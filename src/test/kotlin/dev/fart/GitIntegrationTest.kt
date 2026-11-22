@@ -146,6 +146,32 @@ class GitIntegrationTest {
         assertTrue("jane-doe/fix-x" in ops.localBranches(repo), "unmerged branch is kept")
     }
 
+    @Test fun discardChangesAndRemove() = runBlocking {
+        val wt = tmp.resolve("myrepo.fart/discard")
+        Files.createDirectories(wt.parent)
+        ops.addWorktree(repo, wt, "discard", "main", createBranch = true)
+        wt.resolve("README.md").writeText("edited\n")            // modified
+        wt.resolve("scratch.txt").writeText("untracked\n")       // untracked
+        val remover = TaskRemover(repo, ops)
+        val t = task(wt, "discard")
+        val dirty = assertIs<TaskRemover.Check.Dirty>(remover.check(t))
+        val agreed = dirty.files.map { it.path }.toSet()
+        assertEquals(true, remover.branchCheck(t).canDeleteBranch)
+
+        // A file the user wasn't shown appears: refused, nothing deleted.
+        wt.resolve("later.txt").writeText("new\n")
+        val refused = assertIs<TaskRemover.Result.GitRefused>(remover.remove(t, deleteBranch = false, teardown = null, discard = agreed))
+        assertEquals(listOf("later.txt"), refused.files.map { it.path })
+        assertTrue(wt.resolve("later.txt").exists())
+
+        // With exactly the agreed files, the worktree goes, changes and all; the branch is kept unless asked.
+        Files.delete(wt.resolve("later.txt"))
+        assertIs<TaskRemover.Result.Removed>(remover.remove(t, deleteBranch = false, teardown = null, discard = agreed))
+        assertTrue(!wt.exists())
+        assertTrue(ops.listWorktrees(repo).none { it.branch == "discard" })
+        assertTrue("discard" in ops.localBranches(repo))
+    }
+
     @Test fun detectsRepoWithoutCommits() = runBlocking {
         val empty = tmp.resolve("empty").createDirectories()
         git.run(empty, "init", "-q", "-b", "master").orThrow()

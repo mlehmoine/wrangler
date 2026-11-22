@@ -19,8 +19,8 @@ import kotlinx.coroutines.withContext
 import javax.swing.JComponent
 
 /**
- * Remove a task (DESIGN §3.6). There is deliberately no "discard and remove" path:
- * dirty worktrees can only be committed as WIP, inspected, or left alone.
+ * Remove a task (DESIGN §3.6). A dirty worktree can be committed as WIP, inspected, left alone, or —
+ * after a second confirmation that lists what will be lost — removed with its changes discarded.
  */
 class RemoveTaskFlow(private val project: Project, private val task: TaskRecord) {
     private val service = TaskService.getInstance(project)
@@ -39,6 +39,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         }
         sessions.stopNow(task.id)
         var check = withBackgroundProgress(project, "Checking “${task.name}” for uncommitted work") { remover.check(task) }
+        var discard: Set<String>? = null
 
         val initial = check
         if (initial is TaskRemover.Check.Dirty) {
@@ -57,7 +58,11 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                         return
                     }
                 }
-                1 -> { ui { FartActions.openInIde(project, task) }; return }
+                1 -> {
+                    discard = initial.files.map { it.path }.toSet()
+                    check = withBackgroundProgress(project, "Checking branch") { remover.branchCheck(task) }
+                }
+                2 -> { ui { FartActions.openInIde(project, task) }; return }
                 else -> return
             }
         }
@@ -72,7 +77,10 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                 if (ok) { ui { dev.fart.ui.chat.ChatFiles.closeEverywhere(task.id) }; service.forgetTask(task.id) }
                 return
             }
-            is TaskRemover.Check.Clean -> ui { ConfirmDialog(c).let { if (it.showAndGet()) it.deleteBranch else null } } ?: return
+            is TaskRemover.Check.Clean -> {
+                val discarding = (initial as? TaskRemover.Check.Dirty)?.files?.takeIf { discard != null }
+                ui { ConfirmDialog(c, discarding).let { if (it.showAndGet()) it.deleteBranch else null } } ?: return
+            }
             is TaskRemover.Check.Missing -> {
                 val ok = ui {
                     Messages.showOkCancelDialog(project, "The worktree directory is gone. Remove the task record and prune git's worktree metadata?",
@@ -88,7 +96,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         while (true) {
             val setup = SetupService.getInstance(project)
             val result = withBackgroundProgress(project, "Removing “${task.name}”") {
-                remover.remove(task, deleteBranch, if (runTeardown) ({ setup.runTeardown(task) }) else null)
+                remover.remove(task, deleteBranch, discard, if (runTeardown) ({ setup.runTeardown(task) }) else null)
             }
             when (result) {
                 TaskRemover.Result.Removed -> { closeChat(); service.forgetTask(task.id); service.refreshGit(); return }
@@ -116,10 +124,10 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
 
     private fun dirtyDialog(files: List<StatusEntry>): Int = Messages.showDialog(
         project,
-        "“${task.name}” has uncommitted work, so it can't be removed:\n\n${fileList(files)}\n\n" +
-            "Commit WIP keeps everything on branch ${task.branch}.",
+        "“${task.name}” has uncommitted work:\n\n${fileList(files)}\n\n" +
+            "Commit WIP keeps everything on branch ${task.branch}. Discard deletes these changes for good.",
         "Uncommitted Work",
-        arrayOf("Commit WIP and Remove", "Open in IDE", "Cancel"), 2, Messages.getWarningIcon(),
+        arrayOf("Commit WIP and Remove", "Discard Changes and Remove…", "Open in IDE", "Cancel"), 3, Messages.getWarningIcon(),
     )
 
     private fun fileList(files: List<StatusEntry>): String {
@@ -127,16 +135,28 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         return if (files.size > 15) "$shown\n  … and ${files.size - 15} more" else shown
     }
 
-    private inner class ConfirmDialog(private val check: TaskRemover.Check.Clean) : DialogWrapper(project) {
+    /** Confirms the removal; with [discarding], it's the second confirmation and lists the files that will be lost. */
+    private inner class ConfirmDialog(
+        private val check: TaskRemover.Check.Clean,
+        private val discarding: List<StatusEntry>? = null,
+    ) : DialogWrapper(project) {
         var deleteBranch = false
         init {
-            title = "Remove Task"
-            setOKButtonText("Remove")
+            title = if (discarding != null) "Discard Changes and Remove Task" else "Remove Task"
+            setOKButtonText(if (discarding != null) "Discard and Remove" else "Remove")
             init()
         }
         override fun createCenterPanel(): JComponent = panel {
             row { label("Remove the worktree for “${task.name}”?") }
             row { comment(task.worktreePath) }
+            discarding?.let { files ->
+                row {
+                    icon(com.intellij.icons.AllIcons.General.Warning)
+                    label("${files.size} uncommitted ${if (files.size == 1) "change" else "changes"} will be permanently deleted. This can't be undone.").bold()
+                }
+                row { text(fileList(files).lines().joinToString("<br>") { com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(it.trim()) }) }
+                row { comment("Committed work on ${task.branch.ifEmpty { "the detached HEAD" }} is not affected.") }
+            }
             row {
                 checkBox("Also delete branch ${task.branch}").bindSelected(::deleteBranch).enabled(check.canDeleteBranch)
             }

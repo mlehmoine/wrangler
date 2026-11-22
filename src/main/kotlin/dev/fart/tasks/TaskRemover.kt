@@ -6,7 +6,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * Safe removal (DESIGN §3.6). Hard rules: never `--force`, never `branch -D`, never delete a directory itself.
+ * Safe removal (DESIGN §3.6). Never `branch -D`, never delete a directory itself, and `--force` only when the
+ * user explicitly chose to discard the changes they were shown.
  * Order: uncommitted-work check → teardown → `git worktree remove` → optional `git branch -d`.
  * A failure at any step stops the rest.
  */
@@ -39,6 +40,11 @@ class TaskRemover(
         if (!Files.isDirectory(wt)) return Check.Missing
         val status = ops.status(wt)
         if (status.hasUncommittedWork) return Check.Dirty(status.entries)
+        return branchCheck(task)
+    }
+
+    /** Whether the branch may be deleted with the worktree: only when it's fully merged into its base. */
+    suspend fun branchCheck(task: TaskRecord): Check.Clean {
         if (task.branch.isBlank()) return Check.Clean(false, "Worktree has a detached HEAD")
         if (task.baseBranch.isBlank()) return Check.Clean(false, "No base branch recorded")
         val merged = ops.isMerged(repo, task.branch, task.baseBranch)
@@ -54,18 +60,30 @@ class TaskRemover(
      * this re-checks so a race with the agent or the user can't lose work.
      *
      * @param teardown runs the project teardown; returns null on success or the exit code on failure.
+     * @param discard the uncommitted files the user saw and agreed to throw away (paths from [Check.Dirty]).
+     *   When set, the worktree is force-removed, but only if nothing outside that list has changed since;
+     *   otherwise it's refused so the user can look at the new files first.
      */
-    suspend fun remove(task: TaskRecord, deleteBranch: Boolean, teardown: (suspend () -> Int?)?): Result {
+    suspend fun remove(
+        task: TaskRecord,
+        deleteBranch: Boolean,
+        discard: Set<String>? = null,
+        teardown: (suspend () -> Int?)?,
+    ): Result {
         if (task.mainCheckout) return Result.Removed
         val wt = Path.of(task.worktreePath)
         if (Files.isDirectory(wt)) {
             val status = ops.status(wt)
-            if (status.hasUncommittedWork) return Result.GitRefused("Worktree has uncommitted changes", status.entries)
+            if (discard == null && status.hasUncommittedWork) return Result.GitRefused("Worktree has uncommitted changes", status.entries)
+            if (discard != null) {
+                val unseen = status.entries.filter { it.path !in discard }
+                if (unseen.isNotEmpty()) return Result.GitRefused("Files changed since you agreed to discard the changes", unseen)
+            }
             if (teardown != null) {
                 val failure = teardown()
                 if (failure != null) return Result.TeardownFailed(failure.takeIf { it >= 0 })
             }
-            val removed = ops.removeWorktree(repo, wt)
+            val removed = if (discard != null) ops.forceRemoveWorktree(repo, wt) else ops.removeWorktree(repo, wt)
             if (!removed.ok) {
                 val files = runCatching { ops.status(wt).entries }.getOrDefault(emptyList())
                 return Result.GitRefused(removed.stderr.trim().ifEmpty { removed.stdout.trim() }, files)

@@ -34,7 +34,8 @@ From day-to-day use of JetBrains Air's IDE plugin:
    "new task" UI, and the worktree can't be named at all. Fart: one prompt for a **task
    name** (or a pasted ticket URL); branch and worktree are both derived from it (§3.1).
 2. **Air deletes worktrees with uncommitted changes**, including through auto-delete.
-   Fart: **never discards uncommitted work**, under any setting (§3.6).
+   Fart: **never discards uncommitted work** unless you explicitly choose to, after
+   seeing exactly what will be lost (§3.6).
 3. **No automated per-worktree customization.** Real projects need unique values per
    worktree, e.g. a `PORT` in `.env` so dev servers and tests don't collide. Fart:
    calls the project's own setup and teardown scripts with the task's context (§3.7),
@@ -244,25 +245,30 @@ built-in compare/diff action for that branch.
 - **Remove**: see below.
 - **Prune** stale worktree records.
 
-#### Removing a task — Fart never discards uncommitted work
+#### Removing a task — Fart never discards uncommitted work on its own
 Hard rules, not settings:
-1. Fart **never** runs `git worktree remove --force`, `git branch -D`, `git reset --hard`,
-   `git clean`, or deletes a worktree directory itself.
+1. Fart **never** runs `git branch -D`, `git reset --hard`, `git clean`, or deletes a
+   worktree directory itself. It runs `git worktree remove --force` only for an explicit,
+   confirmed **Discard Changes and Remove** (below).
 2. **Uncommitted-work check (a Fart feature, always on).** Before anything else — before
    teardown, before git — Fart runs `git status` in the worktree. If it has **modified,
    staged, or untracked (non-ignored) files**, Remove is blocked. The dialog lists the files and offers:
    - **Commit WIP and remove** — commits everything to the task's branch
      (`WIP (fart): <task name>`, with your git hooks running as normal), then removes the worktree. The
      branch and the work survive.
+   - **Discard Changes and Remove…** — a second confirmation lists the files and says
+     they'll be permanently deleted (the branch checkbox follows rule 4). On confirm, Fart
+     re-checks `git status`: if any file *not* in the confirmed list has appeared, it
+     refuses and shows it; otherwise it runs teardown and `git worktree remove --force`.
+     Committed work on the branch is untouched.
    - **Open in IDE** — go look at it.
-   - **Cancel**.
-   There is no "discard and remove" button. If you really want that, do it with git.
+   - **Cancel** (the default).
 3. Remove is blocked while an agent session is **Working**.
 4. The **branch is kept** by default. "Also delete branch" is offered only when the branch
    is fully merged into its base (`git branch -d` semantics) — otherwise it's disabled
    with the reason shown.
 5. **Order:** uncommitted-work check → project teardown script (§3.7) → `git worktree
-   remove` (without `--force`) → optional `git branch -d`. A failure at any step stops
+   remove` (without `--force`, unless discarding) → optional `git branch -d`. A failure at any step stops
    the rest. If `git worktree remove` itself refuses (e.g. teardown left new untracked
    files), Fart shows git's message and the file list rather than forcing.
 6. **No auto-delete by age.** Bulk cleanup ("remove merged tasks") only ever selects

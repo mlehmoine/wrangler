@@ -102,9 +102,17 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
         git.run(worktree, "commit", "-m", message).orThrow()
     }
 
-    /** Never `--force`: git refuses if the worktree is dirty, which is what we want. */
+    /** Without `--force`: git refuses if the worktree is dirty, which is what we want by default. */
     suspend fun removeWorktree(repo: Path, worktree: Path): GitResult =
         git.run(repo, "worktree", "remove", worktree.toString())
+
+    /**
+     * `git worktree remove --force`: deletes the worktree with its uncommitted and untracked files.
+     * Only for the explicit, confirmed "Discard Changes and Remove" (DESIGN §3.6). A single `--force`
+     * still refuses a locked worktree.
+     */
+    suspend fun forceRemoveWorktree(repo: Path, worktree: Path): GitResult =
+        git.run(repo, "worktree", "remove", "--force", worktree.toString())
 
     /** `git branch -d` only: refuses unmerged branches. */
     suspend fun deleteMergedBranch(repo: Path, branch: String): GitResult =
