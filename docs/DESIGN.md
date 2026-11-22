@@ -476,6 +476,15 @@ JSON-RPC + typed messages; use kotlinx.serialization, no Node dependency in Fart
 Reusing the JetBrains platform's own internal ACP client is *not* planned: it isn't a public
 API and would tie us to its UI decisions.
 
+**Claude in Chrome.** Under the SDK, which the ACP adapter runs Claude Code through, Claude
+Code ignores its own "Enabled by default" setting for Claude in Chrome and connects the
+browser only with `--chrome` or `CLAUDE_CODE_ENABLE_CFC=1`. Fart therefore sets
+`CLAUDE_CODE_ENABLE_CFC` (`1` or `0`) on every agent it launches, from the setting
+Tools → Fart → Claude in Chrome: *Same as Claude Code's "Enabled by default"* (the default:
+`claudeInChromeDefaultEnabled` in `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`),
+*Always on*, or *Off*. An `acp.json` entry's own `env` still wins. It applies to agents
+started after the change.
+
 **Lifecycle mapping:**
 
 | Fart action | ACP |

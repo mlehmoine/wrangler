@@ -31,13 +31,42 @@ class ClaudeCodeAdapter : AgentAdapter {
     private suspend fun launch(spec: SessionSpec, scope: CoroutineScope, resumeId: String?): AgentSession {
         val npx = npx() ?: error((availability() as Availability.Unavailable).reason)
         val cmd = AcpCommand(npx.toString(), listOf("-y", PACKAGE))
-        return AcpSession.launch(cmd, spec.workingDir, shellEnv(), scope, spec.clientFileOps, resumeId, agentId = id)
+        val env = shellEnv() + chromeEnv(chromeEnabled())
+        return AcpSession.launch(cmd, spec.workingDir, env, scope, spec.clientFileOps, resumeId, agentId = id)
     }
 
     companion object {
         const val ID = "claude-code"
         /** Pinned: the version Fart's fixtures were recorded against (src/test/resources/acp). */
         const val PACKAGE = "@agentclientprotocol/claude-agent-acp@0.107.0"
+
+        /**
+         * Under the SDK, which the ACP adapter runs Claude Code through, Claude Code ignores its own "Claude in
+         * Chrome: Enabled by default" setting; Chrome is connected only with `--chrome` or `CLAUDE_CODE_ENABLE_CFC=1`.
+         * So Fart decides, from its setting, and says so explicitly either way.
+         */
+        fun chromeEnv(enabled: Boolean): Map<String, String> = mapOf("CLAUDE_CODE_ENABLE_CFC" to if (enabled) "1" else "0")
+
+        fun chromeEnabled(
+            choice: dev.fart.settings.FartSettings.ChromeChoice = dev.fart.settings.FartSettings.getInstance().state.chrome,
+            env: Map<String, String> = shellEnv(),
+        ): Boolean = when (choice) {
+            dev.fart.settings.FartSettings.ChromeChoice.ON -> true
+            dev.fart.settings.FartSettings.ChromeChoice.OFF -> false
+            dev.fart.settings.FartSettings.ChromeChoice.FOLLOW_CLAUDE_CODE -> claudeChromeDefault(globalConfig(env))
+        }
+
+        /** Claude Code's global config: `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`. */
+        fun globalConfig(env: Map<String, String>): Path =
+            env["CLAUDE_CONFIG_DIR"]?.takeIf { it.isNotBlank() }?.let { Path.of(it, ".claude.json") }
+                ?: Path.of(System.getProperty("user.home"), ".claude.json")
+
+        /** `claudeInChromeDefaultEnabled` from that config; false when it's missing or unreadable. */
+        fun claudeChromeDefault(config: Path): Boolean = runCatching {
+            val json = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(config))
+            ((json as kotlinx.serialization.json.JsonObject)["claudeInChromeDefaultEnabled"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.content == "true"
+        }.getOrDefault(false)
 
         /** The login-shell environment, so nvm/asdf/homebrew PATH entries work in a Dock-launched IDE. */
         fun shellEnv(): Map<String, String> = EnvironmentUtil.getEnvironmentMap()

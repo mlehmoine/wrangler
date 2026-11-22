@@ -69,6 +69,41 @@ class LiveAgentTest {
         }
     }
 
+    /**
+     * Claude in Chrome reaches an ACP session only when Fart asks for it: under the SDK, Claude Code ignores its
+     * "Enabled by default" setting. Needs the Chrome extension installed and paired.
+     */
+    @Test fun realAdapterGetsClaudeInChrome() = runBlocking {
+        assumeTrue(System.getProperty("fart.liveAgent") == "true")
+        suspend fun hasChromeTools(env: Map<String, String>): String {
+            val npx = ClaudeCodeAdapter.npx() ?: error("npx not found")
+            val dir = Files.createTempDirectory("fart-live")
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val session = withTimeout(120_000) {
+                    AcpSession.launch(AcpCommand(npx.toString(), listOf("-y", ClaudeCodeAdapter.PACKAGE)), dir,
+                        System.getenv() + env, scope, null, agentId = ClaudeCodeAdapter.ID)
+                }
+                val events = mutableListOf<AgentEvent>()
+                scope.launch { session.events.collect { synchronized(events) { events += it } } }
+                withTimeout(120_000) {
+                    session.sendPrompt("Without calling any tool: is any tool available to you, loaded or deferred, whose name " +
+                        "starts with mcp__claude-in-chrome__? Reply with exactly YES or NO.")
+                }
+                session.stop()
+                return synchronized(events) { events.filterIsInstance<AgentEvent.AssistantDelta>().joinToString("") { it.text } }.trim()
+            } finally {
+                scope.cancel()
+                dir.toFile().deleteRecursively()
+            }
+        }
+        val on = hasChromeTools(ClaudeCodeAdapter.chromeEnv(true))
+        val off = hasChromeTools(ClaudeCodeAdapter.chromeEnv(false))
+        println("Claude in Chrome on: $on / off: $off")
+        assertTrue("YES" in on.uppercase(), on)
+        assertTrue("NO" in off.uppercase(), off)
+    }
+
     /** Lists the models and effort levels and switches them (session/set_config_option); no prompt is sent. */
     @Test fun realAdapterSwitchesModel() = runBlocking {
         assumeTrue(System.getProperty("fart.liveAgent") == "true")

@@ -24,6 +24,9 @@ class FartSettings : PersistentStateComponent<FartSettings.State> {
          */
         var defaultModeId: String = SessionModes.AUTO
 
+        /** Whether Claude Code agents get the Claude in Chrome browser tools. */
+        var chrome: ChromeChoice = ChromeChoice.FOLLOW_CLAUDE_CODE
+
         /** The models the agent offered last time, so a chat can pick one before its agent starts. */
         @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2)
         var knownModels: MutableList<ModelBean> = mutableListOf()
@@ -55,6 +58,12 @@ class FartSettings : PersistentStateComponent<FartSettings.State> {
     override fun getState(): State = state
     override fun loadState(loaded: State) { state = loaded }
 
+    enum class ChromeChoice(val label: String) {
+        FOLLOW_CLAUDE_CODE("Same as Claude Code's “Enabled by default”"),
+        ON("Always on"),
+        OFF("Off"),
+    }
+
     /** Null when the agent's own default should be used. */
     val defaultModeId: String? get() = state.defaultModeId.ifBlank { null }
 
@@ -78,6 +87,12 @@ class FartConfigurable : BoundConfigurable("Fart") {
                         )
                         .comment("The permission mode new chats start in. Each chat can pick its own mode in its header; " +
                             "that choice is kept for the chat and wins over this default.")
+                }
+                row("Claude in Chrome:") {
+                    comboBox(FartSettings.ChromeChoice.entries, textListCellRenderer { it?.label ?: "" })
+                        .bindItem({ settings.state.chrome }, { settings.state.chrome = it ?: FartSettings.ChromeChoice.FOLLOW_CLAUDE_CODE })
+                        .comment("Lets agents drive your Chrome browser, as <code>claude --chrome</code> does in a terminal. " +
+                            "Needs the Claude in Chrome extension. Applies to agents started after the change.")
                 }
             }
         }

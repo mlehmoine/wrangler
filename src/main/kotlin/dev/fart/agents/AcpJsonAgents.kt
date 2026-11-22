@@ -61,8 +61,10 @@ class AcpJsonAgent(val name: String, val command: AcpCommand) : AgentAdapter {
 
     private suspend fun launch(spec: SessionSpec, scope: CoroutineScope, resumeId: String?): AgentSession {
         val exe = resolve(command.command) ?: error((availability() as Availability.Unavailable).reason)
-        // Shell env first, then the entry's own env (e.g. its PATH) wins, as JetBrains AI does.
-        return AcpSession.launch(command.copy(command = exe.toString()), spec.workingDir, ClaudeCodeAdapter.shellEnv(), scope,
+        // Shell env first, then the entry's own env (e.g. its PATH) wins, as JetBrains AI does. Claude in Chrome
+        // follows Fart's setting for Claude entries; other agents ignore the variable, and an entry can override it.
+        val env = ClaudeCodeAdapter.shellEnv() + ClaudeCodeAdapter.chromeEnv(ClaudeCodeAdapter.chromeEnabled())
+        return AcpSession.launch(command.copy(command = exe.toString()), spec.workingDir, env, scope,
             spec.clientFileOps, resumeId, agentId = id)
     }
 

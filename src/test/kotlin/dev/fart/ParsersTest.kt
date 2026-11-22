@@ -155,3 +155,31 @@ class NameStatusParserTest {
             dev.fart.ui.WorktreeViews.summary(dev.fart.git.NameStatusParser.untracked("a b.txt\u0000dir/c.txt\u0000")))
     }
 }
+
+class ClaudeInChromeSettingTest {
+    private fun config(json: String?): java.nio.file.Path {
+        val dir = java.nio.file.Files.createTempDirectory("fart-claude-config")
+        if (json != null) java.nio.file.Files.writeString(dir.resolve(".claude.json"), json)
+        return dir
+    }
+
+    @Test fun followsClaudeCodesEnabledByDefault() {
+        run {
+            val follow = dev.fart.settings.FartSettings.ChromeChoice.FOLLOW_CLAUDE_CODE
+            fun enabled(json: String?) = dev.fart.agents.claude.ClaudeCodeAdapter.chromeEnabled(follow, mapOf("CLAUDE_CONFIG_DIR" to config(json).toString()))
+            assertTrue(enabled("""{"claudeInChromeDefaultEnabled": true, "other": 1}"""))
+            assertFalse(enabled("""{"claudeInChromeDefaultEnabled": false}"""))
+            assertFalse(enabled("""{}"""))
+            assertFalse(enabled(null), "no config file")
+            assertFalse(enabled("not json"))
+        }
+    }
+
+    @Test fun explicitChoiceWins() {
+        val env = mapOf("CLAUDE_CONFIG_DIR" to config("""{"claudeInChromeDefaultEnabled": true}""").toString())
+        assertFalse(dev.fart.agents.claude.ClaudeCodeAdapter.chromeEnabled(dev.fart.settings.FartSettings.ChromeChoice.OFF, env))
+        assertTrue(dev.fart.agents.claude.ClaudeCodeAdapter.chromeEnabled(dev.fart.settings.FartSettings.ChromeChoice.ON, mapOf("CLAUDE_CONFIG_DIR" to config(null).toString())))
+        assertEquals(mapOf("CLAUDE_CODE_ENABLE_CFC" to "1"), dev.fart.agents.claude.ClaudeCodeAdapter.chromeEnv(true))
+        assertEquals(mapOf("CLAUDE_CODE_ENABLE_CFC" to "0"), dev.fart.agents.claude.ClaudeCodeAdapter.chromeEnv(false))
+    }
+}
