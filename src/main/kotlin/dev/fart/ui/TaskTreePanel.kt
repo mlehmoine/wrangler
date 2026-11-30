@@ -187,13 +187,13 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
             root.removeAllChildren()
             nodes.forEach(root::add)
             treeModel.reload()
-            // Folders as saved; tasks show their details unless the user hid them; the unmanaged group open.
+            // Folders as saved; tasks show their details unless the user hid them; the unmanaged group unless collapsed.
             TreeUtil.treeNodeTraverser(root).filter(DefaultMutableTreeNode::class.java).toList().forEach { node ->
                 val expand = when (val o = node.userObject) {
                     is TreeItem.Folder -> o.folder.expanded
                     is TreeItem.Task -> o.task.id !in view.collapsedTasks && (node.parent as? DefaultMutableTreeNode)
                         ?.let { p -> (p.userObject as? TreeItem.Folder)?.folder?.expanded ?: true } ?: true
-                    is TreeItem.Unmanaged -> true
+                    is TreeItem.Unmanaged -> !view.unmanagedCollapsed
                     else -> false
                 }
                 if (expand) tree.expandPath(TreePath(node.path))
@@ -228,6 +228,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
                     .forEach { tree.expandPath(TreePath(it.path)) }
             }
             is TreeItem.Task -> if (expanded) view.collapsedTasks.remove(o.task.id) else view.collapsedTasks.add(o.task.id)
+            is TreeItem.Unmanaged -> view.unmanagedCollapsed = !expanded
             else -> {}
         }
     }
