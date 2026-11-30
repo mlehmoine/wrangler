@@ -399,7 +399,7 @@ class NewTaskDialog internal constructor(
                 val adopted = req.existingWorktree != null
                 // Adopted worktrees were set up outside Fart; only run setup when asked (DESIGN §3.7).
                 val setupOk = if (adopted && !dialog.runSetupForExisting.isSelected) true
-                    else SetupService.getInstance(project).runSetup(task)
+                    else SetupService.getInstance(project).runSetup(task, explicit = adopted)
                 val sessions = SessionManager.getInstance(project)
                 if (setupOk) sessions.start(task.id)
                 else sessions.chat(task.id).accept(dev.fart.agents.AgentEvent.Note(

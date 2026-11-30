@@ -66,7 +66,9 @@ If the repository's parent directory isn't writable, worktrees go under
 their saved sessions on its path. Renaming a task doesn't rename its directory.
 
 **Existing worktrees.** To use a worktree you made yourself, choose **Existing worktree** in the New
-Task dialog. Fart leaves it where it is.
+Task dialog, or right-click it under **Unmanaged worktrees** in the task list and choose **Adopt Worktree**.
+Fart leaves it where it is. If a setup script is configured, either way offers to run it (off by default,
+since the worktree may already be set up).
 
 **Branches and base branch.** Set these in `.fart.json` (below), or per task in the New Task dialog:
 
@@ -98,7 +100,8 @@ project's own scripts, which Fart runs at the right time:
 - **The command.** Each script is a path to an executable or an argv array. Fart runs it directly,
   not through a shell, so it behaves the same on every OS. To use a shell, write the array
   `["bash", "..."]`. Paths resolve against the main checkout, so the current version of the script
-  always runs. Both entries are optional. IntelliJ offers completion and validation while you edit
+  always runs. Fart reads `.fart.json` from the main checkout too, so whatever branch is checked out there
+  must contain both `.fart.json` and the scripts. Switching to a branch without them turns setup off. Both entries are optional. IntelliJ offers completion and validation while you edit
   `.fart.json`.
 - **Where and with what.** A script runs in the task's worktree with these environment variables:
 

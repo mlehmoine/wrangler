@@ -27,17 +27,36 @@ class SetupService internal constructor(private val ctx: RepoContext) {
 
     fun logFile(task: TaskRecord, event: ScriptContext.Event): Path = tasks.taskDir(task.id).resolve("${event.value}.log")
 
-    /** Runs setup if configured. Returns true when the agent may start (no script, or it succeeded). */
-    suspend fun runSetup(task: TaskRecord): Boolean {
-        if (task.mainCheckout) return true
-        val repo = tasks.repoRoot() ?: return false
-        val command = tasks.setupCommand(tasks.config(repo)) ?: run {
-            tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
+    /**
+     * Runs setup if configured. Returns true when the agent may start (no script, or it succeeded).
+     *
+     * @param explicit the user asked for setup (Retry Setup, or adopting with "run setup"): then every outcome is
+     *   reported, including why it didn't run. Otherwise only failures are.
+     */
+    suspend fun runSetup(task: TaskRecord, explicit: Boolean = false): Boolean {
+        if (task.mainCheckout) {
+            if (explicit) notify(task, "“${task.name}” works in the main checkout, which has no setup step.", NotificationType.INFORMATION)
             return true
         }
-        if (!mayRun(command, task)) {
+        val repo = tasks.repoRoot() ?: run {
+            if (explicit) notify(task, "Setup didn't run for “${task.name}”: Fart couldn't find its repository.")
+            return false
+        }
+        val command = tasks.setupCommand(tasks.config(repo)) ?: run {
             tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
+            if (explicit) notify(task, "Setup didn't run for “${task.name}”: " + whyNoScript(repo))
             return true
+        }
+        when (val permission = permission(command, task)) {
+            Permission.ALLOWED -> {}
+            else -> {
+                tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
+                if (explicit) notify(task, "Setup didn't run for “${task.name}”: " + when (permission) {
+                    Permission.UNTRUSTED -> "the project isn't trusted, and Fart runs repository scripts only in trusted projects."
+                    else -> "you chose not to run ${command.argv.joinToString(" ")}."
+                })
+                return true
+            }
         }
         tasks.updateTask(task.id) { setup = SetupState.RUNNING }
         val result = run(task, command, ScriptContext.Event.SETUP, repo)
@@ -45,8 +64,29 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             setup = if (result.success) SetupState.OK else SetupState.FAILED
             if (result.success) info = result.info.toMutableMap()
         }
-        if (!result.success) notify(task, "Setup failed for “${task.name}” (${describe(result)}). Log: ${logFile(task, ScriptContext.Event.SETUP)}")
+        if (!result.success) notify(task, "Setup failed for “${task.name}” (${describe(result)})." +
+            (missingScript(command, repo)?.let { " $it doesn't exist in the main checkout." } ?: "") +
+            " Log: ${logFile(task, ScriptContext.Event.SETUP)}")
+        else if (explicit) notify(task, "Setup finished for “${task.name}”." +
+            (result.info.takeIf { it.isNotEmpty() }?.let { " Reported: " + it.entries.joinToString(", ") { (k, v) -> "$k=$v" } } ?: ""),
+            NotificationType.INFORMATION)
         return result.success
+    }
+
+    /**
+     * Why no setup script is configured. `.fart.json` is read from the main checkout, so it disappears when the main
+     * checkout switches to a branch that doesn't have it, which is easy to miss.
+     */
+    private suspend fun whyNoScript(repo: Path): String {
+        val file = repo.resolve(FartConfig.FILE_NAME)
+        if (!Files.isRegularFile(file)) {
+            val branch = runCatching { tasks.ops.currentBranch(repo) }.getOrNull()
+            return "no ${FartConfig.FILE_NAME} in the main checkout ($repo" + (branch?.let { ", on branch $it" } ?: "") + "). " +
+                "Fart reads the setup script from the main checkout, so the branch checked out there must contain ${FartConfig.FILE_NAME}."
+        }
+        val error = runCatching { FartConfig.load(repo) }.exceptionOrNull()
+        if (error != null) return "${FartConfig.FILE_NAME} in the main checkout is invalid: ${error.message}"
+        return "${FartConfig.FILE_NAME} in the main checkout has no \"worktree\": { \"setup\": … } entry."
     }
 
     /**
@@ -88,13 +128,17 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         }
     }
 
+    private enum class Permission { ALLOWED, UNTRUSTED, DECLINED }
+
+    private suspend fun mayRun(command: ScriptCommand, task: TaskRecord): Boolean = permission(command, task) == Permission.ALLOWED
+
     /** Trusted project + explicit approval of this exact command (re-asked when it changes). */
-    private suspend fun mayRun(command: ScriptCommand, task: TaskRecord): Boolean {
-        val project = ctx.projectFor(task.worktreePath) ?: return false
-        if (!TrustedProjects.isProjectTrusted(project)) return false
+    private suspend fun permission(command: ScriptCommand, task: TaskRecord): Permission {
+        val project = ctx.projectFor(task.worktreePath) ?: return Permission.UNTRUSTED
+        if (!TrustedProjects.isProjectTrusted(project)) return Permission.UNTRUSTED
         val key = command.argv.joinToString("\u0000")
         val state = tasks.settings()
-        if (key in state.approvedScripts) return true
+        if (key in state.approvedScripts) return Permission.ALLOWED
         val ok = withContext(Dispatchers.EDT) {
             Messages.showYesNoDialog(
                 project,
@@ -105,7 +149,14 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             ) == Messages.YES
         }
         if (ok) state.approvedScripts += key
-        return ok
+        return if (ok) Permission.ALLOWED else Permission.DECLINED
+    }
+
+    /** The script's path when it names a file (not a bare command on PATH) that isn't there. */
+    private fun missingScript(command: ScriptCommand, repo: Path): Path? {
+        val exe = command.argv.first()
+        if (!exe.contains('/') && !exe.contains('\\')) return null
+        return repo.resolve(exe).normalize().takeIf { !Files.exists(it) }
     }
 
     private fun describe(r: ScriptResult) = when {
@@ -114,9 +165,9 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         else -> "exit ${r.exitCode}"
     }
 
-    private fun notify(task: TaskRecord, text: String) {
+    private fun notify(task: TaskRecord, text: String, type: NotificationType = NotificationType.WARNING) {
         NotificationGroupManager.getInstance().getNotificationGroup("Fart")
-            .createNotification(text, NotificationType.WARNING).notify(ctx.projectFor(task.worktreePath))
+            .createNotification(text, type).notify(ctx.projectFor(task.worktreePath))
     }
 
     companion object {

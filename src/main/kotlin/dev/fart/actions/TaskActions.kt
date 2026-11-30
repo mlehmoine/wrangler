@@ -118,7 +118,7 @@ class RetrySetupAction : TaskAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project!!
         val t = single(e)!!
-        TaskService.getInstance(project).scope.launch { SetupService.getInstance(project).runSetup(t) }
+        TaskService.getInstance(project).scope.launch { SetupService.getInstance(project).runSetup(t, explicit = true) }
     }
 }
 
@@ -174,8 +174,23 @@ class AdoptWorktreeAction : DumbAwareAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val wt = e.getData(FartDataKeys.UNMANAGED) ?: return
-        // DESIGN §3.7: adopted worktrees never ran setup; offering "Run setup now" is a TODO.
-        TaskService.getInstance(project).scope.launch { TaskService.getInstance(project).adopt(wt) }
+        val service = TaskService.getInstance(project)
+        // DESIGN §3.7: an adopted worktree never ran setup, so offer it, unchecked by default: the worktree may
+        // already be set up by hand, and the script could overwrite that (an .env, say).
+        val setup = service.repoRoot()?.let { service.setupCommand(service.config(it)) }
+        val runSetup = if (setup == null) false else when (Messages.showDialog(project,
+            "Adopt ${wt.path} as a task?\n\n" +
+                "This project has a setup script (${setup.argv.joinToString(" ")}). Fart never ran it in this worktree. " +
+                "Run it now? It may overwrite files the worktree already has, such as .env.",
+            "Adopt Worktree", arrayOf("Adopt and Run Setup", "Adopt Only", "Cancel"), 1, Messages.getQuestionIcon())) {
+            0 -> true
+            1 -> false
+            else -> return
+        }
+        service.scope.launch {
+            val task = service.adopt(wt)
+            if (runSetup) SetupService.getInstance(project).runSetup(task, explicit = true)
+        }
     }
 }
 

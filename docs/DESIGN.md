@@ -351,7 +351,8 @@ re-run via *Retry setup*); teardown should tolerate a partially set-up worktree.
   *Retry teardown*, *Remove without teardown* (explicit; it doesn't touch your work,
   only skips the project's cleanup), or *Cancel*.
 - **Adopted worktrees** (§3.4) never ran setup; on adoption Fart offers *Run setup now*
-  (default unchecked). Removing one runs teardown only if setup ever ran under Fart.
+  (default off), both in the New Task dialog's Existing worktree option and in Adopt Worktree on
+  an unmanaged worktree. The choice appears only when a setup script is configured. Removing one runs teardown only if setup ever ran under Fart.
 - **Cancel:** a running script can be cancelled from its card; Fart terminates the whole
   process tree. No timeout by default (installs can be slow); an optional timeout is a
   per-project setting.
