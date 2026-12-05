@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 class PackagingTest {
     private val root = generateSequence(Path.of("").toAbsolutePath()) { it.parent }.first { Files.exists(it.resolve("build.gradle")) }
 
-    /** Reached only through `<depends optional="true">com.intellij.modules.json`, in wrangler-json.xml (see DESIGN §6.3). */
+    /** Reached only through `<depends optional="true">com.intellij.modules.json`, in wrangler-json.xml; works at runtime (DESIGN §6.3). */
     private val throughOptionalDepends = setOf("intellij.json.backend")
 
     @Test fun everyBundledModuleIsDeclaredInPluginXml() {

@@ -799,7 +799,8 @@ event log (§4.3) ──reduce──▶ List<ChatItem> (StateFlow) ──▶ Laz
   - The two lists must match. Tests can't catch a missing `<module>` (their classpath is
     flat); the IDE fails at runtime with `NoClassDefFoundError`. `PackagingTest` checks it.
     The one exception is `intellij.json.backend` (the `.wrangler.json` schema), reached
-    through the optional `com.intellij.modules.json` dependency in `wrangler-json.xml`.
+    through the optional `com.intellij.modules.json` dependency in `wrangler-json.xml`
+    (checked in `runIde` on 2026.2: the schema, completion and validation all work).
 - Jewel APIs can change between platform versions; keep all Compose code under `ui/chat`
   so the rest of the plugin doesn't depend on it.
 
@@ -926,5 +927,3 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 
 ### Still to verify (spikes, not decisions)
 - Transcript performance with ~2,000 items and live streaming (§6.3 spike).
-- The `.wrangler.json` schema provider loads at runtime: its `JsonSchemaProviderFactory`
-  is in the JSON plugin's `intellij.json.backend` content module (§6.3).
