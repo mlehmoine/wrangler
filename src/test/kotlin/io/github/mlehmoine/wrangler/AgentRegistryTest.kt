@@ -310,6 +310,20 @@ class AgentRegistryTest {
         assertEquals("Done.", (events[2] as AgentEvent.AssistantDelta).text)
     }
 
+    /** Without a `plan` client capability, Claude Code's adapter sends its todo lists as plain `plan` updates, which Wrangler reads. */
+    @Test fun wranglerAsksForPlainPlanUpdates() = runBlocking {
+        val agent = ScriptedAgent { method, _ ->
+            when (method) {
+                "initialize" -> result("""{"protocolVersion": 1, "agentCapabilities": {}}""")
+                "session/new" -> result("""{"sessionId": "s1"}""")
+                else -> result("{}")
+            }
+        }.also { it.run() }
+        withTimeout(10_000) { AcpSession.connect(agent.clientReads, agent.fromClientSink, Path.of("/work"), scope) }
+        val caps = agent.params.getValue("initialize")["clientCapabilities"] as JsonObject
+        assertNull(caps["plan"])
+    }
+
     @Test fun anOrdinaryResumeHidesTheReplay() = runBlocking {
         val agent = ScriptedAgent { method, _ ->
             when (method) {

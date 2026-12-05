@@ -43,6 +43,22 @@ class AgentsTest {
 
     private fun obj(s: String) = Json.parseToJsonElement(s).jsonObject
 
+    /**
+     * Claude Code's ACP adapter turns each TodoWrite into a `plan` update. Wrangler doesn't advertise plan operations,
+     * so it gets this plain form (claude-agent-acp 0.107.0, plans.js / tools.js).
+     */
+    @Test fun claudeCodeTodoListsArePlanUpdates() {
+        val events = AcpUpdates.map(obj("""{"sessionUpdate": "plan", "entries": [
+            {"content": "Read the cart code", "status": "completed", "priority": "medium"},
+            {"content": "Fix the total", "status": "in_progress", "priority": "medium"},
+            {"content": "Run the tests", "status": "pending", "priority": "medium"}]}"""))
+        val plan = (events.single() as AgentEvent.PlanUpdated).items
+        assertEquals(listOf("completed", "in_progress", "pending"), plan.map { it.status })
+        assertEquals("Fix the total", io.github.mlehmoine.wrangler.agents.SessionManager.planProgress(plan)!!.current)
+        // An empty list clears the plan.
+        assertEquals(emptyList(), (AcpUpdates.map(obj("""{"sessionUpdate": "plan", "entries": []}""")).single() as AgentEvent.PlanUpdated).items)
+    }
+
     @Test fun accountFromAuthNotificationsDropsPersonalData() {
         val std = AcpUpdates.account("auth/status_update", obj(
             """{"state":"authenticated","accounts":[{"label":"Claude Team","active":true,"email":"someone@example.com","organization":"Org","_meta":{"claudeCode":{"kind":"account","plan":"team"}}}]}"""

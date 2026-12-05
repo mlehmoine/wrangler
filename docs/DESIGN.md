@@ -3,8 +3,8 @@
 An IntelliJ Platform plugin for running coding agents in parallel, one per git worktree,
 with first-class worktree/branch lifecycle, live status, and a native chat view.
 
-> Status: **all v1 design questions decided** (see §10). Remaining unknowns are
-> called out as *to verify* and are covered by the spikes in §4.2.4 and §6.3.
+> Status: **all v1 design questions decided** (see §10). The §4.2.4 ACP spike is done;
+> remaining unknowns are listed under *Still to verify* in §10.
 
 ---
 
@@ -598,6 +598,16 @@ A 1–2 day throwaway spike to de-risk the choice:
 4. Confirm ACP and Compose/Jewel work as expected on the 2026.2 baseline (§8).
 Exit criteria: Claude Code produces enough events for the §5.1 state machine.
 
+*Findings (claude-agent-acp 0.107.0, from its source):*
+- Session ids: a new session's id is the Claude Code session id, so `claude --resume <id>`
+  works on it (§4.2.3). The one exception is the plan-mode "clear context" restart, which
+  starts a fresh id.
+- Plans: Claude Code's todo list (its TodoWrite tool) becomes a `plan` update with
+  `{content, status, priority}` entries, mapped to `PlanUpdated`. There's a plan only when
+  Claude writes a todo list, so many turns have none. Wrangler doesn't advertise the `plan`
+  client capability, so it gets this plain form; a subagent's todo list then replaces the
+  main one. Covered by tests (`AgentsTest`, `AgentRegistryTest`).
+
 ### 4.3 Normalized event model
 Everything the UI shows is derived from one event stream per session:
 
@@ -779,8 +789,17 @@ event log (§4.3) ──reduce──▶ List<ChatItem> (StateFlow) ──▶ Laz
 **Consequences:**
 - Platform baseline is **2026.2+** (§8), comfortably above what Compose/Jewel and ACP need.
 - Gradle: IntelliJ Platform Gradle Plugin 2.x with the platform's bundled Compose/Jewel
-  modules (not a separately shipped Compose runtime). Exact Gradle/`plugin.xml` setup to
-  be pinned down when the project is converted.
+  modules (not a separately shipped Compose runtime). The setup:
+  - `build.gradle`: `composeUI()`, plus a `bundledModule` for each platform module used
+    directly (`intellij.platform.jewel.markdown.core`, `.ideLafBridgeStyling`, the
+    `extensions.gfmTables`/`gfmStrikethrough`/`autolink` Markdown extensions, and the VCS
+    modules).
+  - `plugin.xml`: `<depends>com.intellij.modules.compose</depends>`, and the same modules
+    as `<module name="…"/>` entries under `<dependencies>`.
+  - The two lists must match. Tests can't catch a missing `<module>` (their classpath is
+    flat); the IDE fails at runtime with `NoClassDefFoundError`. `PackagingTest` checks it.
+    The one exception is `intellij.json.backend` (the `.wrangler.json` schema), reached
+    through the optional `com.intellij.modules.json` dependency in `wrangler-json.xml`.
 - Jewel APIs can change between platform versions; keep all Compose code under `ui/chat`
   so the rest of the plugin doesn't depend on it.
 
@@ -906,5 +925,6 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 | 12 | Tasks in the main checkout | Allowed, one per repository at a time; current branch by default; no setup/teardown; finishing never touches files | 3.8 |
 
 ### Still to verify (spikes, not decisions)
-- Claude Code's ACP connector emits plan/todo updates (§4.2.4).
-- Exact Gradle and `plugin.xml` setup for bundled Compose/Jewel on 2026.2 (§6.3).
+- Transcript performance with ~2,000 items and live streaming (§6.3 spike).
+- The `.wrangler.json` schema provider loads at runtime: its `JsonSchemaProviderFactory`
+  is in the JSON plugin's `intellij.json.backend` content module (§6.3).
