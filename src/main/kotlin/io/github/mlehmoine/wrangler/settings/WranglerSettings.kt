@@ -8,6 +8,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.ui.dsl.builder.bindItem
+import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import io.github.mlehmoine.wrangler.agents.SessionMode
@@ -24,6 +25,9 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
          * Empty = leave it to the agent.
          */
         var defaultModeId: String = SessionModes.AUTO
+
+        /** Whether agents get the MCP servers in the repository's `.mcp.json` (DESIGN §4.2.1). */
+        var passMcpServers: Boolean = true
 
         /** Whether Claude Code agents get the Claude in Chrome browser tools. */
         var chrome: ChromeChoice = ChromeChoice.FOLLOW_CLAUDE_CODE
@@ -160,6 +164,12 @@ class WranglerConfigurable : BoundConfigurable("Wrangler") {
                         .bindItem({ settings.state.chrome }, { settings.state.chrome = it ?: WranglerSettings.ChromeChoice.FOLLOW_CLAUDE_CODE })
                         .comment("Lets agents drive your Chrome browser, as <code>claude --chrome</code> does in a terminal. " +
                             "Needs the Claude in Chrome extension. Applies to agents started after the change.")
+                }
+                row {
+                    checkBox("Give agents the repository's MCP servers (.mcp.json)")
+                        .bindSelected({ settings.state.passMcpServers }, { settings.state.passMcpServers = it })
+                        .comment("For agents that don't read <code>.mcp.json</code> themselves (Claude Code does). Only in " +
+                            "trusted projects, and Wrangler asks you first whenever the file changes.")
                 }
             }
         }

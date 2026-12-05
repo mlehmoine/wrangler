@@ -75,7 +75,7 @@ fun ChatTranscript(
 @Composable
 private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit, onOpenPath: (String) -> Unit) {
     val listState = rememberLazyListState()
-    val items = state.items
+    val items = listOfNotNull(state.setup) + state.items
     // Follow the stream while you're at the bottom; don't yank the view if you've scrolled up to read.
     val lastSize = (items.lastOrNull() as? ChatItem.AssistantMsg)?.markdown?.length ?: 0
     LaunchedEffect(items.size, lastSize) {
@@ -152,8 +152,9 @@ private fun ThoughtItem(t: ChatItem.Thought) {
 
 @Composable
 private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String) -> Unit) {
-    // Completed tool cards collapse to one line (DESIGN §6.3 long sessions).
-    var expanded by rememberSaveable(c.key) { mutableStateOf(false) }
+    // Completed tool cards collapse to one line (DESIGN §6.3 long sessions). Setup shows its output while it runs or
+    // when it failed.
+    var expanded by rememberSaveable(c.key) { mutableStateOf(c.kind == "setup" && c.status != ToolStatus.COMPLETED) }
     Column(Modifier.fillMaxWidth().border(1.dp, JewelTheme.globalColors.borders.normal, CardShape)) {
         Row(
             Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 8.dp, vertical = 5.dp),
@@ -297,7 +298,7 @@ private fun statusColor(s: ToolStatus) = when (s) {
 
 private fun kindLabel(kind: String) = when (kind) {
     "read" -> "Read"; "edit" -> "Edit"; "delete" -> "Delete"; "move" -> "Move"; "search" -> "Search"
-    "execute" -> "Run"; "think" -> "Think"; "fetch" -> "Fetch"; "switch_mode" -> "Mode"; else -> "Tool"
+    "execute" -> "Run"; "setup" -> "Setup"; "think" -> "Think"; "fetch" -> "Fetch"; "switch_mode" -> "Mode"; else -> "Tool"
 }
 
 fun formatDuration(ms: Long): String {

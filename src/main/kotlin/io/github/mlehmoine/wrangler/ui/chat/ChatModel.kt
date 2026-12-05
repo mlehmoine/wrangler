@@ -61,6 +61,8 @@ data class ChatState(
     val account: AgentEvent.Account? = null,
     /** Agent of the most recent session. */
     val agentId: String? = null,
+    /** The task's last setup run (DESIGN §3.1 step 3), shown above the conversation. */
+    val setup: ChatItem.ToolCard? = null,
 ) {
     val pendingPermissions get() = items.filterIsInstance<ChatItem.PermissionCard>().filter { it.outcome == null }
 }
@@ -77,6 +79,7 @@ class ChatReducer {
     private var state = ChatState()
     private var sessions = 0
     private val session = SessionState.Fold()
+    private var setup: ChatItem.ToolCard? = null
 
     private fun key(prefix: String) = "$prefix${nextKey++}"
 
@@ -84,7 +87,10 @@ class ChatReducer {
 
     fun apply(e: AgentEvent): ChatState { applyOne(e); return snapshot() }
 
-    fun snapshot(): ChatState = state.copy(items = items.toList(), session = session.state)
+    fun snapshot(): ChatState = state.copy(items = items.toList(), session = session.state, setup = setup)
+
+    /** Not an agent event: setup runs before any session, and isn't in the session logs. */
+    fun setSetup(card: ChatItem.ToolCard?): ChatState { setup = card; return snapshot() }
 
     private fun applyOne(e: AgentEvent) {
         session.add(e)

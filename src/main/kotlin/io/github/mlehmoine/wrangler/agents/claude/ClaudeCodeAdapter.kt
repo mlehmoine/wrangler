@@ -14,6 +14,7 @@ import java.nio.file.Path
 class ClaudeCodeAdapter : CommandAgent() {
     override val id = ID
     override val displayName = "Claude Code"
+    override val readsMcpJson = true
 
     override fun availability(): Availability =
         if (npx() != null) Availability.Available

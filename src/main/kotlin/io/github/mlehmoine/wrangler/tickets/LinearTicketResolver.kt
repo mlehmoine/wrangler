@@ -6,8 +6,9 @@ import java.net.URI
  * Parses Linear issue URLs without any API call:
  * `https://linear.app/<workspace>/issue/ENG-123/fix-login-redirect` → `ENG-123`, "Fix login redirect".
  *
- * The title slug is optional in Linear URLs; when absent the title is empty.
- * (DESIGN "still to verify": Linear's current URL format.)
+ * Checked against Linear's own issue URLs (`url` in its API): `https://linear.app/<workspace>/issue/<ID>/<slug>`, where
+ * the slug is the title lowercased, without punctuation, and cut to about 60 characters, so a long title comes back
+ * shortened. The slug is optional; without it the title is empty. A comment link's `#comment-…` is dropped.
  */
 class LinearTicketResolver : TicketResolver {
     override fun resolve(input: String): Ticket? {

@@ -10,7 +10,12 @@ import io.github.mlehmoine.wrangler.tasks.SetupState
 import io.github.mlehmoine.wrangler.tasks.TaskRecord
 import io.github.mlehmoine.wrangler.repo.WranglerProject
 import io.github.mlehmoine.wrangler.repo.RepoContext
+import io.github.mlehmoine.wrangler.agents.ToolStatus
+import io.github.mlehmoine.wrangler.ui.chat.ChatItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
@@ -20,7 +25,8 @@ import java.nio.file.StandardOpenOption
  * Runs project setup/teardown scripts for tasks (DESIGN §3.7): only in trusted projects, only after
  * the user approved this exact command, with output saved to the task's log.
  *
- * TODO(M2): stream output into a Setup/Teardown card at the top of the task's chat.
+ * Setup's output also streams into a card at the top of the task's chat (DESIGN §3.1), rebuilt from the log after a
+ * restart. Teardown has no card: it runs as the task, and its chat, go away.
  */
 class SetupService internal constructor(private val ctx: RepoContext) {
     private val tasks get() = ctx.tasks
@@ -114,11 +120,24 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         return if (result.success) null else describe(result)
     }
 
+    /** The setup card for [task]'s chat, from its last setup's log; null when setup never ran. */
+    fun setupCard(task: TaskRecord): ChatItem.ToolCard? {
+        val status = when (task.setup) {
+            SetupState.OK -> ToolStatus.COMPLETED
+            SetupState.FAILED -> ToolStatus.FAILED
+            SetupState.RUNNING -> ToolStatus.IN_PROGRESS
+            else -> return null
+        }
+        val log = logFile(task, ScriptContext.Event.SETUP)
+        val times = runCatching { Files.readAttributes(log, java.nio.file.attribute.BasicFileAttributes::class.java) }.getOrNull() ?: return null
+        return setupCardOf(readTail(log), status, times.creationTime().toMillis(), times.lastModifiedTime().toMillis().takeIf { status.finished })
+    }
+
     private suspend fun run(task: TaskRecord, command: ScriptCommand, event: ScriptContext.Event, repo: Path): ScriptResult {
         val dir = tasks.taskDir(task.id)
         Files.createDirectories(dir)
         val log = logFile(task, event)
-        val ctx = ScriptContext(
+        val script = ScriptContext(
             event = event,
             taskId = task.id, taskName = task.name, taskSlug = task.slug,
             taskNumber = task.taskNumber.takeIf { it > 0 },
@@ -129,14 +148,30 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             info = task.info,
             legacyNames = tasks.config(repo).legacy,
         )
+        // A new file, so its creation time is this run's start (the card's duration).
+        Files.deleteIfExists(log)
         Files.writeString(log, "$ ${command.argv.joinToString(" ")}\n")
+        val started = System.currentTimeMillis()
+        val chat = if (event == ScriptContext.Event.SETUP) ctx.sessions.chat(task.id) else null
+        fun show(status: ToolStatus) =
+            chat?.showSetup(setupCardOf(readTail(log), status, started, System.currentTimeMillis().takeIf { status.finished }))
         val result = try {
-            ScriptRunner(repo).run(command, ctx, log)
-        } catch (e: java.io.IOException) {
-            appendLog(log, "\nFailed to start: ${e.message}\n")
-            return ScriptResult(null, emptyMap())
+            coroutineScope {
+                val follow = chat?.let { launch(Dispatchers.IO) { while (true) { show(ToolStatus.IN_PROGRESS); delay(FOLLOW_MS) } } }
+                try {
+                    ScriptRunner(repo).run(command, script, log).also { appendLog(log, "\n[exit ${it.exitCode}]\n") }
+                } catch (e: java.io.IOException) {
+                    appendLog(log, "\nFailed to start: ${e.message}\n")
+                    ScriptResult(null, emptyMap())
+                } finally {
+                    follow?.cancel()
+                }
+            }
+        } catch (e: Throwable) {
+            show(ToolStatus.FAILED)
+            throw e
         }
-        appendLog(log, "\n[exit ${result.exitCode}]\n")
+        show(if (result.success) ToolStatus.COMPLETED else ToolStatus.FAILED)
         return result
     }
 
@@ -184,6 +219,35 @@ class SetupService internal constructor(private val ctx: RepoContext) {
     }
 
     companion object {
+        private const val FOLLOW_MS = 300L
+        /** The end of a long log is what matters (the error); the whole log stays on disk. */
+        private const val CARD_TAIL = 64 * 1024
+
+        /** [log] starts with `$ <command>` (see [run]); the rest is the script's output. */
+        internal fun setupCardOf(log: String, status: ToolStatus, startedAt: Long, finishedAt: Long?): ChatItem.ToolCard {
+            val first = log.substringBefore('\n')
+            val command = first.removePrefix("$ ").takeIf { first.startsWith("$ ") }
+            val output = (if (command != null) log.substringAfter('\n', "") else log).trim('\n')
+            return ChatItem.ToolCard(
+                key = "setup-$startedAt", id = "wrangler-setup", kind = "setup", title = command ?: "Setup script",
+                status = status, locations = emptyList(), output = output.ifEmpty { null }, diffs = emptyList(),
+                startedAt = startedAt, finishedAt = finishedAt,
+            )
+        }
+
+        /** The first line (the command) and the last [CARD_TAIL] bytes. */
+        internal fun readTail(log: Path, max: Int = CARD_TAIL): String = runCatching {
+            java.io.RandomAccessFile(log.toFile(), "r").use { f ->
+                if (f.length() <= max) return@use Files.readString(log)
+                val first = Files.newBufferedReader(log).use { it.readLine() }.orEmpty()
+                f.seek(f.length() - max)
+                val bytes = ByteArray(max).also { f.readFully(it) }
+                // Start at a whole line: never half a UTF-8 character.
+                val tail = String(bytes, Charsets.UTF_8).substringAfter('\n')
+                "$first\n…\n$tail"
+            }
+        }.getOrDefault("")
+
         /**
          * What an approval covers: the command line, plus the SHA-256 of every file it names, exactly as the run finds
          * them: the command itself (`./setup.sh`) in the main checkout ([ScriptRunner] runs it from there), arguments

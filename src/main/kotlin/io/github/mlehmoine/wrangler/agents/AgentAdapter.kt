@@ -10,6 +10,8 @@ interface AgentAdapter {
     val id: String
     val displayName: String
     fun availability(): Availability
+    /** Reads the repository's `.mcp.json` itself (Claude Code), so Wrangler doesn't pass those servers again. */
+    val readsMcpJson: Boolean get() = false
     /** Starts a new session with cwd = [spec].workingDir. */
     suspend fun start(spec: SessionSpec, scope: CoroutineScope): AgentSession
     /** Reattaches to an earlier session (e.g. after an IDE restart). */
@@ -33,6 +35,8 @@ data class SessionSpec(
     val progress: (String) -> Unit = {},
     /** Asked when the agent says the user must sign in first; null = report the error. */
     val signIn: (suspend (SignInRequest) -> AuthMethod?)? = null,
+    /** Offered to the agent in `session/new` (DESIGN §4.2.1 MCP passthrough). */
+    val mcpServers: List<McpServer> = emptyList(),
 )
 
 /** A way to sign in that an agent offers (ACP `authMethods`). */

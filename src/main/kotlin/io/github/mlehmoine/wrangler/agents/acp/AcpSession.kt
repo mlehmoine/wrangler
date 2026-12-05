@@ -45,6 +45,7 @@ class AcpSession private constructor(
     private val agentName: String = agentId,
     private val signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
     private val command: AcpCommand? = null,
+    private val mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
 ) : AgentSession {
     private val channel = Channel<AgentEvent>(Channel.UNLIMITED)
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
@@ -254,7 +255,16 @@ class AcpSession private constructor(
 
     private fun sessionParams() = buildJsonObject {
         put("cwd", workingDir.toString())
-        put("mcpServers", JsonArray(emptyList()))   // TODO: MCP passthrough setting (DESIGN §4.2.1)
+        put("mcpServers", JsonArray(offeredMcpServers.map { it.toAcp() }))
+    }
+
+    /** [mcpServers] this agent can connect to; it's told once about the others. */
+    private val offeredMcpServers by lazy {
+        val (ok, skipped) = io.github.mlehmoine.wrangler.agents.McpConfig.supported(mcpServers, agentCapabilities)
+        if (skipped.isNotEmpty()) emit(AgentEvent.Note(
+            "$agentName can't connect to MCP servers over ${skipped.map { it.transport.value }.distinct().joinToString(" or ")}, " +
+                "so these weren't passed to it: ${skipped.joinToString(", ") { it.name }}."))
+        ok
     }
 
     private suspend fun newSession() {
@@ -299,10 +309,11 @@ class AcpSession private constructor(
             agentId: String,
             agentName: String = agentId,
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
+            mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
         ): AcpSession {
             var started: Process? = null
             try {
-                return launchIn(cmd, cwd, environment, scope, fileOps, resumeId, agentId, agentName, signIn) { started = it }
+                return launchIn(cmd, cwd, environment, scope, fileOps, resumeId, agentId, agentName, signIn, mcpServers) { started = it }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Cancelled just as the session opened: withContext drops the result, so stop the process here.
                 started?.let(Processes::killTree)
@@ -314,6 +325,7 @@ class AcpSession private constructor(
             cmd: AcpCommand, cwd: Path, environment: Map<String, String>, scope: CoroutineScope, fileOps: ClientFileOps?,
             resumeId: String?, agentId: String, agentName: String,
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)?,
+            mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer>,
             onStarted: (Process) -> Unit,
         ): AcpSession = withContext(Dispatchers.IO) {
             val process = ProcessBuilder(listOf(cmd.command) + cmd.args)
@@ -321,7 +333,7 @@ class AcpSession private constructor(
                 .also { it.environment().putAll(environment); it.environment().putAll(cmd.env) }
                 .start()
             onStarted(process)
-            val session = AcpSession(process, scope, fileOps, cwd, agentId, agentName, signIn, cmd)
+            val session = AcpSession(process, scope, fileOps, cwd, agentId, agentName, signIn, cmd, mcpServers)
             // Project closed / plugin unloaded: never leave agent processes behind.
             val onScopeEnd = scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion {
                 // Ask everything to stop right here (the IDE may be exiting); only the wait and the force-kill go to
@@ -357,7 +369,8 @@ class AcpSession private constructor(
             input: java.io.InputStream, output: java.io.OutputStream, cwd: Path, scope: CoroutineScope,
             fileOps: ClientFileOps? = null, resumeId: String? = null, agentId: String = "test",
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
-        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId, signIn = signIn).also { it.open(input, output, resumeId) }
+            mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
+        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId, signIn = signIn, mcpServers = mcpServers).also { it.open(input, output, resumeId) }
     }
 
     private suspend fun open(input: java.io.InputStream, output: java.io.OutputStream, resumeId: String?) {

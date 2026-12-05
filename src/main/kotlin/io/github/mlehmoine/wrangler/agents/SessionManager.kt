@@ -96,7 +96,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             // A session that was running when the IDE quit has no end event: close it for the reducer.
             val closed = if (history.isNotEmpty() && SessionState.of(history).running)
                 history + AgentEvent.SessionEnded(EndReason.STOPPED, message = null) else history
-            _state.value = reducer.applyAll(closed)
+            reducer.applyAll(closed)
+            _state.value = reducer.setSetup(ctx.setup.setupCard(task))
             lastTurnEndedAt = closed.lastOrNull { it is AgentEvent.TurnEnded }?.t
             publishStatus(null)
         }
@@ -141,6 +142,10 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             }
             if (e !is AgentEvent.AssistantDelta && e !is AgentEvent.ThoughtDelta && e !is AgentEvent.Usage) publishStatus(s)
         }
+
+        /** The setup card above the conversation; [io.github.mlehmoine.wrangler.setup.SetupService] updates it while setup runs. */
+        @Synchronized
+        fun showSetup(card: ChatItem.ToolCard?) { _state.value = reducer.setSetup(card) }
 
         fun publishStatus(s: ChatState?) {
             val st = s ?: _state.value
@@ -413,6 +418,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, text))
             },
             signIn = { request -> io.github.mlehmoine.wrangler.ui.AgentSignIn.choose(ctx.projectFor(task.worktreePath), request, task.worktreePath) },
+            mcpServers = mcpServersFor(task, adapter, chat),
         )
         tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, "Starting ${adapter.displayName}"))
         // Only resume a session that belongs to this agent; after switching agents, start fresh.
@@ -451,6 +457,52 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         applyPreferredModel(taskId, chat, session)
         applyPreferredEffort(taskId, chat, session)
         return session
+    }
+
+    /** Contents of `.mcp.json` files the user chose not to pass on in this IDE session: asked again after a restart. */
+    private val declinedMcp = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * The MCP servers in the task's `.mcp.json` (DESIGN §4.2.1), for agents that don't read it themselves. Its stdio
+     * servers are commands from the repository, so they get the same checks as setup scripts: a trusted project, and
+     * your approval of the file's current content.
+     */
+    private suspend fun mcpServersFor(task: TaskRecord, adapter: AgentAdapter, chat: TaskChat): List<McpServer> {
+        if (!io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().state.passMcpServers || adapter.readsMcpJson) return emptyList()
+        val file = McpConfig.file(Path.of(task.worktreePath)) ?: return emptyList()
+        val text = withContext(Dispatchers.IO) { runCatching { java.nio.file.Files.readString(file) }.getOrNull() } ?: return emptyList()
+        val servers = try {
+            McpConfig.parse(text, ClaudeCodeAdapter.shellEnv())
+        } catch (e: Exception) {
+            chat.accept(AgentEvent.Note("${McpConfig.FILE_NAME} isn't valid (${e.message}), so its MCP servers weren't passed to the agent."))
+            return emptyList()
+        }
+        if (servers.isEmpty()) return emptyList()
+        val project = ctx.projectFor(task.worktreePath)
+        if (project == null || !com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) {
+            chat.accept(AgentEvent.Note("The project isn't trusted, so the MCP servers in ${McpConfig.FILE_NAME} weren't passed to the agent."))
+            return emptyList()
+        }
+        // The file as written (before ${VAR}s are filled in), so an edit to it asks again.
+        val key = "mcp\u0000" + java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+        if (tasks.isScriptApproved(key)) return servers
+        if (key in declinedMcp) return emptyList()
+        val ok = withContext(Dispatchers.EDT) {
+            com.intellij.openapi.ui.Messages.showYesNoDialog(
+                project,
+                "This repository's ${McpConfig.FILE_NAME} gives agents these MCP servers:\n\n" +
+                    servers.joinToString("\n") { "  ${it.name}: ${it.describe()}" } +
+                    "\n\nCommands among them will run with your permissions. Give them to ${adapter.displayName}?",
+                "Use the Repository's MCP Servers?",
+                "Allow", "Don't Allow", com.intellij.openapi.ui.Messages.getWarningIcon(),
+            ) == com.intellij.openapi.ui.Messages.YES
+        }
+        if (ok) tasks.approveScript(key)
+        else {
+            declinedMcp += key
+            chat.accept(AgentEvent.Note("The MCP servers in ${McpConfig.FILE_NAME} weren't passed to the agent."))
+        }
+        return if (ok) servers else emptyList()
     }
 
     /** DESIGN §3.8 editor safety: save open documents and add a Local History label before each turn. */

@@ -38,6 +38,11 @@ class NamingTest {
         assertEquals("https://linear.app/acme/issue/ENG-9/fix%0Alogin", odd.url)
         assertEquals("Fixlogin", odd.title)
         assertNull(LinearTicketResolver().resolve("https://example.com/acme/issue/ENG-1/x"))
+        // As Linear shares them: team keys with digits, a link to a comment, a long title's slug cut short.
+        val shared = LinearTicketResolver().resolve("https://linear.app/acme/issue/QA2-1130/add-csv-export-to-the-reports-page-so-finance-can-check-the#comment-1a2b3c")!!
+        assertEquals("QA2-1130", shared.id)
+        assertEquals("Add csv export to the reports page so finance can check the", shared.title)
+        assertEquals("https://linear.app/acme/issue/QA2-1130/add-csv-export-to-the-reports-page-so-finance-can-check-the", shared.url)
     }
 
     @Test fun namingFromTicket() {

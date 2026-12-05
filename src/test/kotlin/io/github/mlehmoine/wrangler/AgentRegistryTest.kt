@@ -1,6 +1,8 @@
 package io.github.mlehmoine.wrangler
 
+import io.github.mlehmoine.wrangler.agents.AgentEvent
 import io.github.mlehmoine.wrangler.agents.AuthMethod
+import io.github.mlehmoine.wrangler.agents.McpConfig
 import io.github.mlehmoine.wrangler.agents.SignInNeeded
 import io.github.mlehmoine.wrangler.agents.SignInRequest
 import io.github.mlehmoine.wrangler.agents.acp.AcpSession
@@ -12,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -172,6 +175,8 @@ class AgentRegistryTest {
         val fromClientSink = PipedOutputStream()
         private val fromClient = PipedInputStream(fromClientSink, 1 shl 16).bufferedReader()
         val calls = mutableListOf<String>()
+        /** Each request's params, by method (the last one). */
+        val params = java.util.concurrent.ConcurrentHashMap<String, JsonObject>()
 
         fun run() = thread(isDaemon = true) {
             val attempts = mutableMapOf<String, Int>()
@@ -181,6 +186,7 @@ class AgentRegistryTest {
                 val method = (msg["method"] as? JsonPrimitive)?.content ?: continue
                 val id = msg["id"] ?: continue
                 synchronized(calls) { calls += method }
+                (msg["params"] as? JsonObject)?.let { params[method] = it }
                 val n = attempts.merge(method, 1, Int::plus)!!
                 val out = JsonObject(mapOf("jsonrpc" to JsonPrimitive("2.0"), "id" to id) + reply(method, n))
                 toClient.write((out.toString() + "\n").toByteArray()); toClient.flush()
@@ -243,5 +249,33 @@ class AgentRegistryTest {
         }
         assertEquals(-32000, e.code)
         assertNull(agent.calls.firstOrNull { it == "authenticate" })
+    }
+
+    @Test fun passesTheMcpServersTheAgentCanUse() = runBlocking {
+        val agent = ScriptedAgent { method, _ ->
+            when (method) {
+                "initialize" -> result("""{"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": true}}}""")
+                "session/new" -> result("""{"sessionId": "s1"}""")
+                else -> result("{}")
+            }
+        }.also { it.run() }
+        val servers = McpConfig.parse("""{"mcpServers": {
+            "files": {"command": "npx", "args": ["-y", "files-mcp"], "env": {"ROOT": "/w"}},
+            "docs": {"type": "http", "url": "https://docs.example.com/mcp", "headers": {"Authorization": "Bearer t"}},
+            "old": {"type": "sse", "url": "https://old.example.com/sse"}
+        }}""", emptyMap())
+        val session = withTimeout(10_000) {
+            AcpSession.connect(agent.clientReads, agent.fromClientSink, Path.of("/work"), scope, mcpServers = servers)
+        }
+        val sent = agent.params.getValue("session/new")["mcpServers"] as kotlinx.serialization.json.JsonArray
+        assertEquals(
+            Json.parseToJsonElement("""[
+                {"name": "files", "command": "npx", "args": ["-y", "files-mcp"], "env": [{"name": "ROOT", "value": "/w"}]},
+                {"name": "docs", "type": "http", "url": "https://docs.example.com/mcp", "headers": [{"name": "Authorization", "value": "Bearer t"}]}
+            ]"""),
+            sent,
+        )
+        val note = withTimeout(10_000) { session.events.first { it is AgentEvent.Note } } as AgentEvent.Note
+        assertTrue("sse" in note.text && "old" in note.text, note.text)
     }
 }

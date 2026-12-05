@@ -31,7 +31,7 @@ abstract class CommandAgent : AgentAdapter {
         // agents; others ignore the variable.
         val env = ClaudeCodeAdapter.shellEnv() + ClaudeCodeAdapter.chromeEnv(ClaudeCodeAdapter.chromeEnabled())
         return AcpSession.launch(cmd, spec.workingDir, env, scope, spec.clientFileOps, resumeId,
-            agentId = id, agentName = displayName, signIn = spec.signIn)
+            agentId = id, agentName = displayName, signIn = spec.signIn, mcpServers = spec.mcpServers)
     }
 
     companion object {

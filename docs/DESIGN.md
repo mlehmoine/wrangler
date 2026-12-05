@@ -103,7 +103,8 @@ The preview lines update live as you type and are editable in place.
   yields ID `ENG-123` and title from the URL slug, with **no API call and no token needed**.
   Optionally, with a Linear API key configured (entered by you in settings), Wrangler fetches
   the exact title instead. GitHub issues and Jira are easy later additions.
-  *To verify: Linear's current URL format.*
+  *Verified:* Linear's issue URLs have this form. The slug is the title lowercased without
+  punctuation and cut to about 60 characters, so a long title comes back shortened.
 
 When a ticket is detected, its URL is stored on the task (link in the chat header and
 tool window tooltip) and, by default (per-project setting to turn off), included in the agent's first
@@ -408,7 +409,8 @@ these files are live in your IDE, possibly with unsaved changes.
   reads and writes **through IntelliJ documents** (§4.2.1), so edits land in open editors,
   appear in local history and undo, and never silently overwrite an unsaved buffer.
 - Otherwise Wrangler refreshes the files the agent reports touching right after each tool
-  call; IntelliJ's normal "file changed on disk" handling applies.
+  call; IntelliJ's normal "file changed on disk" handling applies. This is what happens with
+  Claude Code: its ACP connector never uses client file operations, even when offered.
 - Local History gets a labeled checkpoint ("Wrangler: before ENG-123 turn 4") at the start of
   every agent turn, so any turn can be rolled back with standard IntelliJ tools.
 
@@ -535,8 +537,12 @@ started after the change.
 - Wrangler never auto-approves on its own initiative. A request outstanding while the IDE is
   closed is simply re-shown (or the session is cancelled) on reopen.
 
-**MCP passthrough.** `session/new` accepts `mcpServers`; Wrangler passes the project's configured
-servers through (setting), so agents in tasks get the same tools as in the main checkout.
+**MCP passthrough.** `session/new` accepts `mcpServers`; Wrangler passes the servers in the
+repository's `.mcp.json` (setting, on by default), so every agent gets the project's tools. Agents
+that read `.mcp.json` themselves (Claude Code) get none, to avoid duplicates. Its stdio servers
+are commands from the repository, so they get the same checks as setup scripts (§3.7): a trusted
+project, and approval of the file's current content. http/sse servers go only to agents whose
+`mcpCapabilities` support them.
 
 **Failure handling.** Process exit without `SessionEnded` → `Failed` with last stderr lines.
 Malformed messages are logged and skipped, not fatal. Version/capability mismatch at
@@ -883,8 +889,6 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 | 12 | Tasks in the main checkout | Allowed, one per repository at a time; current branch by default; no setup/teardown; finishing never touches files | 3.8 |
 
 ### Still to verify (spikes, not decisions)
-- Whether Claude Code's ACP connector uses client file operations when offered (§3.8, §4.2.1).
-- Linear issue URL format (§3.1).
 - Claude Code's ACP connector shares session IDs with the CLI (§4.2.3).
 - Claude Code's ACP connector emits plan/todo updates (§4.2.4).
 - Exact Gradle and `plugin.xml` setup for bundled Compose/Jewel on 2026.2 (§6.3).
