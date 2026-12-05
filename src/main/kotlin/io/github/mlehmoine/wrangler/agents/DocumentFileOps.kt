@@ -66,15 +66,22 @@ class DocumentFileOps(root: Path, private val project: () -> Project?) : ClientF
             WriteCommandAction.writeCommandAction(project).withName("Agent: edit ${file.fileName}").run<Exception> {
                 val fdm = FileDocumentManager.getInstance()
                 val vf = LocalFileSystem.getInstance().findFileByNioFile(file)
-                    ?: VfsUtil.createDirectoryIfMissing(file.parent.toString())?.createChildData(this@DocumentFileOps, file.fileName.toString())
-                    ?: error("Couldn't create $file")
-                val doc = fdm.getDocument(vf) ?: error("$file isn't a text file")
-                val before = seen[file]
-                val changed = if (before != null) before != fingerprint(doc.text) else fdm.isDocumentUnsaved(doc)
-                if (changed) error("$file has changes in the editor that you haven't seen. Read it again, then write your change.")
-                doc.setText(text)
-                fdm.saveDocument(doc)
-                seen[file] = fingerprint(doc.text)
+                if (vf == null) {
+                    // A new file: nobody can have edited it, so its content goes straight to disk. A new document's
+                    // save can come a moment later, and the agent's next shell command must see the file whole.
+                    val created = VfsUtil.createDirectoryIfMissing(file.parent.toString())?.createChildData(this@DocumentFileOps, file.fileName.toString())
+                        ?: error("Couldn't create $file")
+                    VfsUtil.saveText(created, text)
+                    seen[file] = fingerprint(text)
+                } else {
+                    val doc = fdm.getDocument(vf) ?: error("$file isn't a text file")
+                    val before = seen[file]
+                    val changed = if (before != null) before != fingerprint(doc.text) else fdm.isDocumentUnsaved(doc)
+                    if (changed) error("$file has changes in the editor that you haven't seen. Read it again, then write your change.")
+                    doc.setText(text)
+                    fdm.saveDocument(doc)
+                    seen[file] = fingerprint(doc.text)
+                }
             }
         }
     }
