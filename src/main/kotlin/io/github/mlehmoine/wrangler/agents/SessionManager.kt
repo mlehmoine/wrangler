@@ -404,7 +404,10 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             chat.accept(AgentEvent.Error(it.reason, recoverable = false)); return null
         }
         val spec = SessionSpec(
-            Path.of(task.worktreePath), clientFileOps = null, // TODO(M2): document-routed fs for main checkout
+            Path.of(task.worktreePath),
+            // In the main checkout the files are live in the IDE: offer the agent file access through its documents.
+            // A worktree's files aren't open anywhere, so agents there use the disk directly (DESIGN §4.2.1).
+            clientFileOps = if (task.mainCheckout) DocumentFileOps(Path.of(task.worktreePath)) { ctx.projectFor(task.worktreePath) } else null,
             progress = { text ->
                 chat.accept(AgentEvent.Note(text))
                 tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, text))
