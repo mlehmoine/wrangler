@@ -1,11 +1,8 @@
 <idea-plugin>
     <id>io.github.mlehmoine.wrangler</id>
     <name>Wrangler</name>
-    <vendor>Wrangler</vendor>
-    <description><![CDATA[
-    Run coding agents in parallel, one per git worktree, with first-class worktree and branch
-    lifecycle, live status, and a native chat view.
-    ]]></description>
+    <vendor url="https://github.com/mlehmoine/wrangler">mlehmoine</vendor>
+    <!-- Description and change notes come from README.md and CHANGELOG.md at build time (build.gradle). -->
 
     <!-- DESIGN §8: platform + Git + terminal only, so it installs in every JetBrains IDE. -->
     <depends>com.intellij.modules.platform</depends>

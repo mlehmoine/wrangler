@@ -1,6 +1,5 @@
 package io.github.mlehmoine.wrangler.repo
 
-import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.PathMacroManager
@@ -70,8 +69,8 @@ object FartImport {
 
     /** True while the Fart plugin is installed and enabled: both would manage the same worktrees. */
     fun fartEnabled(): Boolean {
-        val id = PluginId.findId(FART_PLUGIN_ID) ?: return false
-        return PluginManagerCore.getPlugin(id)?.let { !PluginManagerCore.isDisabled(id) } == true
+        val id = PluginId.getId(FART_PLUGIN_ID)
+        return com.intellij.ide.plugins.PluginManagerCore.isPluginInstalled(id) && !com.intellij.ide.plugins.PluginManagerCore.isDisabled(id)
     }
 
     /** Runs the whole import against the IDE's own directories. */

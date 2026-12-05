@@ -1,14 +1,19 @@
+import org.jetbrains.changelog.Changelog
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
+import static org.jetbrains.changelog.ExtensionsKt.markdownToHTML
 
 plugins {
     id 'org.jetbrains.kotlin.jvm' version '2.4.21'
     id 'org.jetbrains.kotlin.plugin.serialization' version '2.4.21'
     id 'org.jetbrains.kotlin.plugin.compose' version '2.4.21'
     id 'org.jetbrains.intellij.platform' version '2.20.1'
+    id 'org.jetbrains.changelog' version '2.5.0'
 }
 
 group = 'io.github.mlehmoine.wrangler'
-version = '0.1.0-SNAPSHOT'
+version = providers.gradleProperty('pluginVersion').get()
+def pluginVersion = version.toString()
 
 repositories {
     mavenCentral()
@@ -60,11 +65,44 @@ intellijPlatform {
         id = 'io.github.mlehmoine.wrangler'
         name = 'Wrangler'
         version = project.version
+        // The Marketplace description is the README section between the "Plugin description" markers.
+        description = providers.fileContents(layout.projectDirectory.file('README.md')).asText.map { text ->
+            def start = '<!-- Plugin description -->'
+            def end = '<!-- Plugin description end -->'
+            if (!text.contains(start) || !text.contains(end)) throw new GradleException("README.md has no $start … $end section")
+            markdownToHTML(text.substring(text.indexOf(start) + start.length(), text.indexOf(end)).trim(), '\n')
+        }
+        // Release notes: this version's CHANGELOG.md section, else Unreleased.
+        def changelogExt = project.changelog
+        changeNotes = provider {
+            def item = changelogExt.has(pluginVersion) ? changelogExt.get(pluginVersion) : changelogExt.getUnreleased()
+            changelogExt.renderItem(item.withHeader(false).withEmptySections(false), Changelog.OutputType.HTML)
+        }
         ideaVersion {
             sinceBuild = providers.gradleProperty('pluginSinceBuild')
             untilBuild = provider { null }
         }
+        vendor {
+            name = 'mlehmoine'
+            url = 'https://github.com/mlehmoine/wrangler'
+        }
     }
+    // Set in CI from repository secrets (see README, Releasing). Unset locally: signPlugin/publishPlugin are only for releases.
+    signing {
+        certificateChain = providers.environmentVariable('CERTIFICATE_CHAIN')
+        privateKey = providers.environmentVariable('PRIVATE_KEY')
+        password = providers.environmentVariable('PRIVATE_KEY_PASSWORD')
+    }
+    publishing {
+        token = providers.environmentVariable('PUBLISH_TOKEN')
+        // A pre-release version such as 0.2.0-beta.1 goes to the "beta" channel; plain versions to the default one.
+        channels = [pluginVersion.contains('-') ? pluginVersion.split('-')[1].split('\\.')[0] : 'default']
+    }
+}
+
+changelog {
+    groups = ['Added', 'Changed', 'Fixed', 'Removed']
+    repositoryUrl = 'https://github.com/mlehmoine/wrangler'
 }
 
 test {

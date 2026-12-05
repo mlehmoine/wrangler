@@ -1,8 +1,35 @@
 # Wrangler
 
-An IntelliJ plugin for running parallel coding agents, one per git worktree. Each task gets its own
-worktree and branch, and a chat with an agent (Claude Code over ACP) that you can open from the main
-project window or from the worktree's own window. See [docs/DESIGN.md](docs/DESIGN.md) for the design.
+[![Build](https://github.com/mlehmoine/wrangler/actions/workflows/build.yml/badge.svg)](https://github.com/mlehmoine/wrangler/actions/workflows/build.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+<!-- Plugin description -->
+Wrangler runs coding agents in parallel inside your JetBrains IDE, each in its own git worktree.
+
+- **One task, one worktree.** Each task gets its own branch and worktree, so agents never step on each
+  other or on your own checkout. Wrangler creates the worktree, runs your project's setup script, and
+  cleans up when you're done, without losing uncommitted work.
+- **A chat for each task.** Chat with the task's agent in an editor tab. Tool calls, plans, file edits
+  and permission requests show inline, and you can open the chat from the main window or from the
+  worktree's own window.
+- **See every agent at a glance.** The task list shows which agents are working, waiting for you, or
+  done, with what changed on each branch.
+- **Any ACP agent.** Claude Code is built in, using your existing Claude login. Add Gemini CLI, Codex,
+  GitHub Copilot, OpenCode, goose and others from the ACP Registry, or any agent that speaks the
+  Agent Client Protocol.
+- **Fits your project.** Name branches from a template, start from your team's base branch, and copy
+  `.env` files or pick ports with your own setup and teardown scripts, configured in `.wrangler.json`.
+
+Needs git. Claude Code and other npm-based agents also need Node.js.
+<!-- Plugin description end -->
+
+Source, issues and docs: [github.com/mlehmoine/wrangler](https://github.com/mlehmoine/wrangler).
+See [docs/DESIGN.md](docs/DESIGN.md) for the design.
+
+## Install
+
+In the IDE: **Settings → Plugins → Marketplace**, search for **Wrangler**, and install it. Wrangler
+works in IntelliJ IDEA and the other JetBrains IDEs, 2026.2 and later.
 
 ## Requirements
 
@@ -16,7 +43,7 @@ project window or from the worktree's own window. See [docs/DESIGN.md](docs/DESI
 Everything else, including the Gradle wrapper and the IntelliJ IDEA 2026.2.5 SDK, is downloaded on
 the first build. The plugin targets IntelliJ 2026.2 and later.
 
-## Build
+## Build from source
 
 ```sh
 ./gradlew buildPlugin
@@ -233,6 +260,53 @@ capped at 2 GB.
 For a quick smoke check, add `-Dwrangler.debug.openFirstChat=true`. Each window then logs what Wrangler sees
 and opens its task's chat, and the main window also runs **Open in IDE** on the first task. Look for
 `WRANGLER-DEBUG` lines in `.intellijPlatform/sandbox/wrangler/IU-2026.2.5/log_runIde/idea.log`.
+
+## Releasing
+
+Releases are published from GitHub Actions when you push a tag `v<version>`
+(`.github/workflows/release.yml`). Every push and pull request is built, tested and checked with the
+Plugin Verifier (`.github/workflows/build.yml`).
+
+**One-time setup**
+
+1. **Signing certificate.** The Marketplace requires signed plugins. Create a key and a self-signed
+   certificate, and keep them somewhere safe (a password manager), never in the repository:
+
+   ```sh
+   openssl genpkey -aes-256-cbc -algorithm RSA -out private_encrypted.pem -pkeyopt rsa_keygen_bits:4096
+   openssl req -key private_encrypted.pem -new -x509 -days 3650 -out chain.crt
+   ```
+
+2. **Marketplace token.** Sign in to [plugins.jetbrains.com](https://plugins.jetbrains.com), then go to
+   your profile → **My Tokens** and generate a token.
+3. **First upload by hand.** The Marketplace only accepts automated uploads for a plugin that already
+   exists. Build a signed zip locally (same variables as below, then `./gradlew signPlugin`), and upload
+   `build/distributions/wrangler-<version>-signed.zip` at **Upload plugin**. Pick the license
+   (Apache-2.0) and the source URL there. JetBrains reviews the first version before it's public.
+4. **GitHub secrets.** In the repository's **Settings → Secrets and variables → Actions**, add:
+
+   | Secret | Value |
+   |---|---|
+   | `PUBLISH_TOKEN` | the Marketplace token |
+   | `CERTIFICATE_CHAIN` | the contents of `chain.crt` |
+   | `PRIVATE_KEY` | the contents of `private_encrypted.pem` |
+   | `PRIVATE_KEY_PASSWORD` | the key's password |
+
+**Each release**
+
+1. Set `pluginVersion` in `gradle.properties`, for example `0.2.0`. A version with a suffix, such as
+   `0.2.0-beta.1`, goes to the Marketplace's `beta` channel and becomes a GitHub pre-release.
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.2.0]` and add a new empty `## [Unreleased]`
+   above it. That section becomes the release notes in the Marketplace and on GitHub.
+3. Commit, then tag and push:
+
+   ```sh
+   git tag v0.2.0 && git push origin main v0.2.0
+   ```
+
+The workflow checks that the tag matches `pluginVersion`, runs the tests, signs and uploads the
+plugin, and creates the GitHub release with the zip. Marketplace updates appear after JetBrains'
+review, usually within a couple of business days.
 
 ## Troubleshooting
 
