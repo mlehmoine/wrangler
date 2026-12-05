@@ -51,19 +51,43 @@ sealed interface CompareWith {
     data class Base(val base: String) : CompareWith
 }
 
-/** A worktree's changed files against a resolved commit. */
-data class WorktreeChanges(val worktree: Path, val commit: String, val files: List<FileChange>)
+/**
+ * A worktree's changed files against a resolved commit. [baseRef] is the ref whose merge-base was used when comparing
+ * with the base (it may be the base's remote copy), null for uncommitted changes.
+ */
+data class WorktreeChanges(val worktree: Path, val commit: String, val files: List<FileChange>, val baseRef: String? = null)
 
 suspend fun WorktreeOps.changes(worktree: Path, against: CompareWith, git: GitCli = GitCli()): WorktreeChanges {
+    var baseRef: String? = null
     val ref = when (against) {
         CompareWith.Head -> "HEAD"
-        is CompareWith.Base -> git.run(worktree, "merge-base", against.base, "HEAD").orThrow().stdout.trim()
+        is CompareWith.Base -> forkPoint(worktree, against.base, git).also { baseRef = it.first }.second
     }
     val commit = git.run(worktree, "rev-parse", "--verify", "$ref^{commit}").orThrow().stdout.trim()
     // Working tree (staged and unstaged) against the commit; untracked files listed separately.
     val tracked = NameStatusParser.parse(git.run(worktree, "diff", "--name-status", "-z", "-M", commit, "--").orThrow().stdout)
     val untracked = NameStatusParser.untracked(git.run(worktree, "ls-files", "--others", "--exclude-standard", "-z").orThrow().stdout)
-    return WorktreeChanges(worktree, commit, (tracked + untracked).sortedBy { it.path })
+    return WorktreeChanges(worktree, commit, (tracked + untracked).sortedBy { it.path }, baseRef)
+}
+
+/**
+ * Where the branch left [base]: the newest merge-base of HEAD with [base] or the base's other copy (a local branch's
+ * upstream, or `origin/<base>`; for `origin/x`, local `x`). A stale local `main` would otherwise put the merge-base
+ * far back once the branch has merged or rebased onto a newer `origin/main`, and every change `main` gained since
+ * would show as the branch's. Returns the ref used and the merge-base commit.
+ */
+internal suspend fun forkPoint(worktree: Path, base: String, git: GitCli = GitCli()): Pair<String, String> {
+    val candidates = linkedSetOf(base)
+    git.run(worktree, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "$base@{upstream}").takeIf { it.ok }
+        ?.stdout?.trim()?.takeIf { it.isNotEmpty() }?.let(candidates::add)
+    if (base.startsWith("origin/")) candidates += base.removePrefix("origin/") else candidates += "origin/$base"
+    val bases = candidates.mapNotNull { ref ->
+        git.run(worktree, "merge-base", ref, "HEAD").takeIf { it.ok }?.stdout?.trim()?.takeIf { it.isNotEmpty() }?.let { ref to it }
+    }
+    if (bases.isEmpty()) return base to git.run(worktree, "merge-base", base, "HEAD").orThrow().stdout.trim()
+    // All are ancestors of HEAD; the newest is the one every other is an ancestor of.
+    return bases.firstOrNull { (_, mb) -> bases.all { (_, other) -> other == mb || git.run(worktree, "merge-base", "--is-ancestor", other, mb).ok } }
+        ?: bases.first()
 }
 
 /**

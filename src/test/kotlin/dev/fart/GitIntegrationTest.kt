@@ -93,6 +93,30 @@ class GitIntegrationTest {
         assertEquals(null, dev.fart.git.blobAt(wt, all.commit, "committed.txt"))   // didn't exist at the merge base
     }
 
+    /** A stale local `main` and a branch that merged the newer `origin/main`: only the branch's own work shows. */
+    @Test fun changesSinceBaseIgnoreUpstreamWorkMergedIntoTheBranch() = runBlocking {
+        val clone = tmp.resolve("clone")
+        git.run(tmp, "clone", "-q", repo.toString(), clone.toString()).orThrow()
+        for (k in listOf("user.name", "user.email")) git.run(clone, "config", k, "x").orThrow()
+        git.run(clone, "config", "commit.gpgsign", "false").orThrow()
+        val wt = tmp.resolve("clone.fart/task")
+        git.run(clone, "worktree", "add", "-q", "-b", "task", wt.toString(), "main").orThrow()
+        wt.resolve("mine.txt").writeText("branch work\n")
+        git.run(wt, "add", ".").orThrow(); git.run(wt, "commit", "-qm", "mine").orThrow()
+
+        // main moves on upstream; the clone fetches it but its local main stays behind.
+        repo.resolve("upstream.txt").writeText("someone else's\n")
+        git.run(repo, "add", ".").orThrow(); git.run(repo, "commit", "-qm", "upstream").orThrow()
+        git.run(clone, "fetch", "-q").orThrow()
+        git.run(wt, "merge", "-q", "--no-edit", "origin/main").orThrow()
+
+        val changes = ops.changes(wt, dev.fart.git.CompareWith.Base("main"))
+        assertEquals(listOf("A mine.txt"), dev.fart.ui.WorktreeViews.summary(changes.files))
+        assertEquals("origin/main", changes.baseRef)
+        // Without the branch having merged it, local main is as new as the fork point, so it's used as is.
+        assertEquals("main", dev.fart.git.forkPoint(clone, "main", git).first)
+    }
+
     @Test fun locatesMainCheckoutFromAWorktree() = runBlocking {
         val wt = tmp.resolve("myrepo.fart/feature")
         git.run(repo, "worktree", "add", "-q", "-b", "feature", wt.toString(), "main").orThrow()

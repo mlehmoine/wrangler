@@ -115,7 +115,7 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
                     return@withContext
                 }
                 val what = when (val a = file.against) {
-                    is CompareWith.Base -> "since the branch left ${a.base}"
+                    is CompareWith.Base -> "since the branch left ${changes.baseRef ?: a.base}"
                     CompareWith.Head -> "uncommitted"
                 }
                 val n = changes.files.size
