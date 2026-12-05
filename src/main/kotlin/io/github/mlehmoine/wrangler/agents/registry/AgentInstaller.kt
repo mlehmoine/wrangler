@@ -4,7 +4,6 @@ import com.intellij.util.io.Decompressor
 import com.intellij.util.io.HttpRequests
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -14,10 +13,12 @@ import java.util.concurrent.TimeUnit
  */
 class AgentInstaller(private val root: Path, private val download: (url: String, to: Path) -> Unit = ::httpDownload) {
 
-    /** The executable to run, installing first if needed. Blocking. */
-    fun ensure(agent: RegistryAgent, binary: RegistryAgent.Binary, progress: (String) -> Unit = {}): Path = synchronized(LOCK) {
-        install(agent, binary, progress)
-    }
+    /**
+     * The executable to run, installing first if needed. Blocking; run under a progress indicator (see
+     * [httpDownload]) so that cancelling stops the download.
+     */
+    fun ensure(agent: RegistryAgent, binary: RegistryAgent.Binary, progress: (String) -> Unit = {}): Path =
+        synchronized(LOCKS.computeIfAbsent(agent.id) { Any() }) { install(agent, binary, progress) }
 
     private fun install(agent: RegistryAgent, binary: RegistryAgent.Binary, progress: (String) -> Unit): Path {
         val dir = root.resolve(safe(agent.id)).resolve(safe(agent.version))
@@ -32,7 +33,7 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
             val archive = staging.resolve(fileName(binary.archive))
             download(binary.archive, archive)
             binary.sha256?.let { expected ->
-                val actual = sha256(archive)
+                val actual = io.github.mlehmoine.wrangler.util.Hashes.sha256(archive)
                 if (!actual.equals(expected, ignoreCase = true))
                     error("${agent.name} ${agent.version}: the download's checksum doesn't match the registry's (expected $expected, got $actual)")
             }
@@ -96,20 +97,13 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
 
     companion object {
         private const val DONE = ".wrangler-installed"
-        /** One install at a time: two chats may start the same new version together. */
-        private val LOCK = Any()
+        /** One install of an agent at a time: two chats may start the same new version together. Others go ahead. */
+        private val LOCKS = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
+        /** Stops between chunks when the current progress indicator is cancelled (Stop while the agent downloads). */
         fun httpDownload(url: String, to: Path) {
-            HttpRequests.request(url).productNameAsUserAgent().connectTimeout(15_000).readTimeout(60_000).saveToFile(to, null)
-        }
-
-        fun sha256(file: Path): String {
-            val md = MessageDigest.getInstance("SHA-256")
-            Files.newInputStream(file).use { input ->
-                val buf = ByteArray(1 shl 16)
-                while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
-            }
-            return md.digest().joinToString("") { "%02x".format(it) }
+            HttpRequests.request(url).productNameAsUserAgent().connectTimeout(15_000).readTimeout(60_000)
+                .saveToFile(to, com.intellij.openapi.progress.ProgressManager.getGlobalProgressIndicator())
         }
 
         private fun fileName(url: String) = url.substringBefore('?').substringAfterLast('/').ifBlank { "download" }

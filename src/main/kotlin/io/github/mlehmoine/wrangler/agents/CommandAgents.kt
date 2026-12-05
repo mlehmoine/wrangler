@@ -26,10 +26,12 @@ abstract class CommandAgent : AgentAdapter {
 
     private suspend fun launch(spec: SessionSpec, scope: CoroutineScope, resumeId: String?): AgentSession {
         (availability() as? Availability.Unavailable)?.let { error(it.reason) }
-        val cmd = withContext(Dispatchers.IO) { command(spec.progress) }
+        // Under an indicator that Stop (cancelling this coroutine) cancels, so a download in progress ends.
+        val cmd = withContext(Dispatchers.IO) { com.intellij.openapi.progress.coroutineToIndicator { _ -> command(spec.progress) } }
         // Shell env first, then the agent's own env wins. Claude in Chrome follows Wrangler's setting for Claude
         // agents; others ignore the variable.
-        val env = ClaudeCodeAdapter.shellEnv() + ClaudeCodeAdapter.chromeEnv(ClaudeCodeAdapter.chromeEnabled())
+        // WRANGLER_CHAT: the observed-mode hooks in the worktree's Claude settings must ignore this session.
+        val env = ClaudeCodeAdapter.shellEnv() + ClaudeCodeAdapter.chromeEnv(ClaudeCodeAdapter.chromeEnabled()) + (ClaudeHooks.CHAT_ENV to "1")
         return AcpSession.launch(cmd, spec.workingDir, env, scope, spec.clientFileOps, resumeId,
             agentId = id, agentName = displayName, signIn = spec.signIn, mcpServers = spec.mcpServers, replayHistory = spec.replayHistory)
     }

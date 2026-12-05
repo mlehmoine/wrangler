@@ -8,7 +8,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import io.github.mlehmoine.wrangler.util.Processes
 
-data class ScriptResult(val exitCode: Int?, val info: Map<String, String>) {
+/** [cancelled]: the user stopped it (exit code null). */
+data class ScriptResult(val exitCode: Int?, val info: Map<String, String>, val cancelled: Boolean = false) {
     val success get() = exitCode == 0
 }
 
@@ -47,7 +48,7 @@ class ScriptRunner(private val mainCheckout: Path) {
     }
 
     private fun readInfo(file: Path): Map<String, String> =
-        runCatching { WranglerOutput.parse(Files.readString(file)) }.getOrDefault(emptyMap())
+        runCatching { WranglerOutput.parse(io.github.mlehmoine.wrangler.util.TextFiles.read(file)) }.getOrDefault(emptyMap())
 
     companion object {
         /** True when [exe] names a file (relative or absolute) rather than a command looked up on PATH. */

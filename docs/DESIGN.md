@@ -271,7 +271,13 @@ Hard rules, not settings:
 5. **Order:** uncommitted-work check → project teardown script (§3.7) → `git worktree
    remove` (without `--force`, unless discarding) → optional `git branch -d`. A failure at any step stops
    the rest. If `git worktree remove` itself refuses (e.g. teardown left new untracked
-   files), Wrangler shows git's message and the file list rather than forcing.
+   files), Wrangler shows git's message and the file list rather than forcing. The one
+   exception: git refuses every worktree with submodules, so a clean one is removed with
+   `--force`, but only when no submodule has changes, stashes or commits no remote has
+   (`--force` deletes the submodules' repositories too). Submodule changes count as
+   uncommitted work whatever `submodule.*.ignore` says.
+   While a removal runs, the task's chat starts no agent and sends nothing; once removed,
+   its agent is stopped and its session logs, setup logs and hooks inbox are deleted.
 6. **No auto-delete by age.** Bulk cleanup ("remove merged tasks") only ever selects
    tasks that are clean, not running, and whose branch is merged — and shows the list
    for confirmation.
@@ -554,16 +560,27 @@ For when you run e.g. `claude` yourself in a task's terminal.
 - **Claude Code:** Wrangler can write lifecycle hooks (`SessionStart`, `UserPromptSubmit`,
   `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SessionEnd`) into the worktree's
   `.claude/settings.local.json` (opt-in, and only in worktrees Wrangler manages). Each hook
-  runs a tiny command that appends a JSON line to a per-task inbox file under Wrangler's
+  runs a tiny command that writes the event to a per-task inbox directory under Wrangler's
   cache dir, outside the worktree so it never shows up in git status. Wrangler watches the
-  file. **File, not a localhost socket (decided):** no port to manage, nothing listening
+  directory. **Files, not a localhost socket (decided):** no port to manage, nothing listening
   on the network, and events written while the IDE is closed are picked up on reopen.
   That yields Working / Needs you / Idle reliably.
-- *Built:* the **Watch Agents in Terminal** task action adds and removes these hooks. The
-  hook command adds a timestamp, and `.claude/settings.local.json` is added to the
-  repository's `info/exclude` when git doesn't already ignore it, so it never blocks Remove.
-  Todo progress comes from `TodoWrite` in `PreToolUse`. A chat Wrangler runs for the task takes
-  precedence over the terminal's status.
+- *Built:* the **Watch Agents in Terminal** task action adds and removes these hooks, and
+  `.claude/settings.local.json` is added to the repository's `info/exclude` when git doesn't
+  already ignore it, so it never blocks Remove. The settings file is replaced atomically, and
+  never written through a link that leads outside the worktree.
+  - One file per event, written to a `mktemp` file and renamed to `.json`: hooks that run at
+    the same time (parallel tool calls) can't mix their output, and Wrangler never reads half
+    an event. Its modification time is the event's time; Wrangler deletes each file once read.
+  - Claude Code that Wrangler runs in a chat reads the same settings, so its agents run with
+    `WRANGLER_CHAT=1` and the hook does nothing there. The hook always reads all of its input,
+    even when it does nothing: Claude Code's write to the hook would fail otherwise.
+  - The settings file is rewritten only when Wrangler's hooks in it aren't current.
+  - A session that ends without `SessionEnd` (terminal closed, process killed) is noticed
+    by process detection: no Claude Code process in the worktree on two checks in a row. A
+    check that couldn't run (`lsof` failed or hung) doesn't count.
+  - Todo progress comes from `TodoWrite` in `PreToolUse`. A chat Wrangler runs for the task
+    takes precedence over the terminal's status.
 - **Transcript tailing:** read the agent's own JSONL transcript for the worktree to show a
   read-only conversation and todo progress. *Built:* the transcript named by the hooks is
   followed from its last 1 MB and shown read-only below the chat's own conversation; the
@@ -913,7 +930,7 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 | 1a | Worktree customization | Project-owned setup/teardown scripts named in `.wrangler.json`; Wrangler only calls them with task context. Uncommitted-work check stays in Wrangler. | 3.7 |
 | 2 | Agents | Claude Code only in v1; plug-in point for others later | 4.2.1 |
 | 3 | Agent protocol | ACP for chats Wrangler runs; hooks + transcripts for agents you start in a terminal | 4.2 |
-| 3a | Hook event delivery | Per-task inbox file, not a localhost socket | 4.2.2 |
+| 3a | Hook event delivery | Per-task inbox directory (a file per event), not a localhost socket | 4.2.2 |
 | 4 | Where chats live | Editor tabs in the primary project | 6.2 |
 | 5 | Worktree location | `{repoParent}/{repoName}.wrangler/{slug}`, home-dir fallback; paths never move | 3.2 |
 | 5a | Worktrees as content roots | Never; Open in IDE opens a new window | 6.4 |

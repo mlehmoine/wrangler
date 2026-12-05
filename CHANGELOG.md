@@ -17,6 +17,23 @@
 - GitHub issue and Jira issue URLs in the New Task dialog, as with Linear. A title typed after any issue URL names the task.
 - **Clean Up Merged Tasks…** (task list toolbar): removes tasks that are clean, stopped and merged into their base, after you confirm the list.
 - Agents get the MCP servers in the repository's `.mcp.json` (Claude Code already reads it itself). Only in trusted projects, after you approve the file's contents; turn it off in Settings → Tools → Wrangler.
+- Agent replies render GitHub tables, ~~strikethrough~~ and bare links. Links to files open them in the editor.
+
+### Fixed
+
+- Observed mode: events from hooks running at the same time are no longer lost or mixed; Wrangler's own chat sessions no longer show up as terminal sessions; a terminal session that was closed or killed stops showing as running.
+- Take Over in Chat no longer deletes the chat's copy of a session when the session can't be resumed.
+- Remove Task and Clean Up wait while setup runs or an agent runs in the task's terminal, and never discard files written while the teardown script ran. Clean Up no longer offers tasks whose branch was never committed on. A clean worktree with submodules can be removed.
+- "Use existing branch" works for a branch that exists only on the remote.
+- An agent that sends a malformed message, or stops reading, no longer leaves its chat stuck; Stop ends a download in progress.
+- Agents working in the main checkout can't overwrite edits you made after they last read the file, even once the IDE has saved them.
+- The MCP approval dialog shows which of your environment variables each server would get.
+- A setup script that never ends (one that starts a server in the foreground) can be cancelled from its progress indicator; it no longer holds the task in "Setting up" until the IDE restarts.
+- An invalid `.wrangler.json` is reported when a task is created or removed, instead of setup and teardown being skipped silently.
+- Nothing starts in a task's chat while the task is being removed; a removed task's agent is stopped, and its logs are deleted.
+- A worktree whose submodules hold unpushed commits, stashes or changes is never force-removed, even when the repository hides submodule changes from `git status`.
+- Observed mode: large hook inputs no longer make Claude Code report a hook error; a failed process check no longer ends a running terminal session; `.claude/settings.local.json` is no longer rewritten on every start.
+- Agents in the main checkout can write to files with a byte-order mark, and can't write through a link to a file outside the project that doesn't exist yet.
 
 ## [0.1.0]
 

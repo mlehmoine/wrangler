@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.util.childScope
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
@@ -115,9 +116,6 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
         }
         com.intellij.openapi.util.Disposer.register(parent) { uiScope.cancel() }
     }
-
-    private fun kotlinx.coroutines.CoroutineScope.childScope() =
-        kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.SupervisorJob(coroutineContext[kotlinx.coroutines.Job]))
 
     /** The visible rows as text, indented by depth (dev-only smoke check). */
     internal fun debugRows(): List<String> = (0 until tree.rowCount).map { row ->

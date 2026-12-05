@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.util.childScope
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.fileEditor.FileEditor
@@ -27,9 +28,7 @@ import io.github.mlehmoine.wrangler.git.CompareWith
 import io.github.mlehmoine.wrangler.git.changes
 import io.github.mlehmoine.wrangler.repo.WranglerProject
 import io.github.mlehmoine.wrangler.tasks.TaskService
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,9 +66,7 @@ class WorktreeChangesEditorProvider : FileEditorProvider, DumbAware {
 class WorktreeChangesEditor(private val project: Project, private val file: WorktreeChangesFile) : UserDataHolderBase(), FileEditor {
     private val browser = SimpleAsyncChangesBrowser(project, false, true)
     private val preview = TreeHandlerDiffRequestProcessor("Wrangler.WorktreeChanges", browser.viewer, DefaultChangesTreeDiffPreviewHandler)
-    private val scope = WranglerProject.getInstance(project).scope.let { parent ->
-        CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[kotlinx.coroutines.Job]))
-    }
+    private val scope = WranglerProject.getInstance(project).scope.childScope()
     private val status = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
     private val refresh = JButton("Refresh", AllIcons.Actions.Refresh)
 
@@ -146,7 +143,8 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
     override fun isValid() = true
     override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
     override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
-    override fun dispose() = scope.cancel()
+    /** The tree runs coroutines of its own, which only [AsyncChangesTree.shutdown] ends. */
+    override fun dispose() { scope.cancel(); browser.viewer.shutdown() }
 
     companion object {
         /** Opens (or focuses and refreshes) the task's changes tab. */

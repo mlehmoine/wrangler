@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.repo
 
+import io.github.mlehmoine.wrangler.util.childScope
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.PersistentStateComponent
@@ -20,8 +21,6 @@ import io.github.mlehmoine.wrangler.setup.SetupService
 import io.github.mlehmoine.wrangler.tasks.WranglerState
 import io.github.mlehmoine.wrangler.tasks.TaskService
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import java.nio.file.Path
 import java.util.Optional
@@ -56,7 +55,7 @@ class RepoContext internal constructor(
     internal val state: WranglerState,
     parentScope: CoroutineScope,
 ) {
-    val scope: CoroutineScope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
+    val scope: CoroutineScope = parentScope.childScope()
 
     /** Logs and per-task files: `<system>/wrangler/repo-<hash>/`. */
     val dataDir: Path = Path.of(PathManager.getSystemPath(), "wrangler", "repo-" + WorktreePaths.shortHash(key))

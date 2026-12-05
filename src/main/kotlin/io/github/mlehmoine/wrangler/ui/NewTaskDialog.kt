@@ -297,7 +297,8 @@ class NewTaskDialog internal constructor(
             is BranchCheck.Invalid -> return ValidationInfo(check.reason, branchField)
             is BranchCheck.PrefixCollision -> return ValidationInfo("Branch “${check.existing}” blocks this name", branchField)
             is BranchCheck.ExistsLocally, is BranchCheck.ExistsOnRemote ->
-                if (!useExisting.isSelected) return ValidationInfo("Branch already exists: tick “Use existing branch” or rename it", branchField)
+                if (isMain()) return ValidationInfo("Branch already exists: choose another name", branchField)
+                else if (!useExisting.isSelected) return ValidationInfo("Branch already exists: tick “Use existing branch” or rename it", branchField)
             else -> {}
         }
         if (!isMain()) {

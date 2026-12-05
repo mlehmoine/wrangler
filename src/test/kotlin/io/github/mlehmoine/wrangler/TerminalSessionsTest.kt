@@ -75,7 +75,7 @@ class TerminalSessionsTest {
         assertEquals("Gemini CLI", TerminalAgents.agentOf("/usr/bin/node", listOf("--no-warnings", "/u/lib/node_modules/@google/gemini-cli/dist/index.js")))
         assertEquals("Aider", TerminalAgents.agentOf("/usr/bin/python3.12", listOf("/u/.local/bin/aider")))
         assertNull(TerminalAgents.agentOf("/usr/bin/node", listOf("server.js")))
-        assertNull(TerminalAgents.agentOf("/usr/local/bin/claude", emptyList()))
+        assertEquals("Claude Code", TerminalAgents.agentOf("/usr/local/bin/claude", emptyList()))
         assertNull(TerminalAgents.agentOf(null, emptyList()))
     }
 
@@ -85,27 +85,36 @@ class TerminalSessionsTest {
 
     @Test fun findsAnAgentRunningInAWorktree() {
         Assume.assumeFalse(System.getProperty("os.name").startsWith("Windows"))
-        val worktree = tmp.newFolder("wt").toPath().toRealPath()
-        val elsewhere = tmp.newFolder("other").toPath().toRealPath()
+        // As given, not resolved: on macOS the temp folder is a link (/var → /private/var), the process reports the real one.
+        val worktree = tmp.newFolder("wt").toPath()
+        val elsewhere = tmp.newFolder("other").toPath()
         // A stand-in: a node script named gemini, as npm installs Gemini CLI.
         val node = io.github.mlehmoine.wrangler.agents.CommandAgent.resolve("node")
         Assume.assumeTrue("node isn't installed", node != null)
         val script = Files.writeString(tmp.newFolder("bin").toPath().resolve("gemini"), "setTimeout(() => {}, 30000)\n")
         val p = ProcessBuilder(node.toString(), script.toString()).directory(worktree.toFile()).start()
         try {
-            Files.createDirectories(worktree.resolve("sub"))
+            val worktrees = mapOf("t1" to worktree, "t2" to elsewhere)
             val deadline = System.currentTimeMillis() + 10_000
-            var found: Map<String, String> = emptyMap()
+            var found: Map<String, List<String>>? = emptyMap()
             while (System.currentTimeMillis() < deadline) {
-                found = TerminalAgents.detect(mapOf("t1" to worktree, "t2" to elsewhere))
-                if (found.isNotEmpty()) break
+                found = TerminalAgents.detect(worktrees)
+                if (!found.isNullOrEmpty()) break
                 Thread.sleep(200)
             }
-            assertEquals(mapOf("t1" to "Gemini CLI"), found)
+            assertEquals(mapOf("t1" to listOf("Gemini CLI")), found)
+            // A chat's agent (or anything it started) isn't an agent in the terminal.
+            assertEquals(emptyMap(), TerminalAgents.detect(worktrees, excluded = setOf(p.pid())))
         } finally {
             p.destroyForcibly()
         }
         assertEquals(emptyMap(), TerminalAgents.detect(emptyMap()))
+    }
+
+    @Test fun recognisesClaudeCodeProcesses() {
+        assertEquals("Claude Code", TerminalAgents.agentOf("/Users/me/.local/share/claude/versions/2.1.337", emptyList()))
+        assertEquals("Claude Code", TerminalAgents.agentOf("/Users/me/.local/share/claude/ClaudeCode.app/Contents/MacOS/claude", listOf("--bg-pty-host")))
+        assertEquals("Claude Code", TerminalAgents.agentOf("/usr/bin/node", listOf("/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js")))
     }
 
     // ---- Continue in terminal / take over (item 7) ----

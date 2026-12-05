@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.agents.registry
 
 import io.github.mlehmoine.wrangler.agents.JsonFields
+import io.github.mlehmoine.wrangler.agents.JsonFields.str
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringList
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringMap
 import kotlinx.serialization.json.JsonArray
@@ -41,20 +42,20 @@ object RegistryParser {
     }
 
     private fun agent(o: JsonObject): RegistryAgent? {
-        val id = o.str("id") ?: return null
+        val id = o.text("id") ?: return null
         val dist = o["distribution"] as? JsonObject ?: return null
         val binaries = (dist["binary"] as? JsonObject)?.mapNotNull { (platform, v) ->
             val b = v as? JsonObject ?: return@mapNotNull null
-            val archive = b.str("archive") ?: return@mapNotNull null
-            val cmd = b.str("cmd") ?: return@mapNotNull null
-            platform to RegistryAgent.Binary(archive, cmd, b.stringList("args"), b.stringMap("env"), b.str("sha256"))
+            val archive = b.text("archive") ?: return@mapNotNull null
+            val cmd = b.text("cmd") ?: return@mapNotNull null
+            platform to RegistryAgent.Binary(archive, cmd, b.stringList("args"), b.stringMap("env"), b.text("sha256"))
         }?.toMap().orEmpty()
         val agent = RegistryAgent(
             id = id,
-            name = o.str("name") ?: id,
-            version = o.str("version") ?: return null,
-            description = o.str("description"),
-            website = o.str("website") ?: o.str("repository"),
+            name = o.text("name") ?: id,
+            version = o.text("version") ?: return null,
+            description = o.text("description"),
+            website = o.text("website") ?: o.text("repository"),
             npx = (dist["npx"] as? JsonObject)?.pkg(),
             uvx = (dist["uvx"] as? JsonObject)?.pkg(),
             binaries = binaries,
@@ -62,8 +63,8 @@ object RegistryParser {
         return agent.takeIf { it.npx != null || it.uvx != null || it.binaries.isNotEmpty() }
     }
 
-    private fun JsonObject.pkg() = str("package")?.let { RegistryAgent.Package(it, stringList("args"), stringMap("env")) }
-    private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+    private fun JsonObject.pkg() = text("package")?.let { RegistryAgent.Package(it, stringList("args"), stringMap("env")) }
+    private fun JsonObject.text(key: String) = str(key)?.takeIf { it.isNotBlank() }
 }
 
 /** The registry's platform keys: `darwin|linux|windows` + `-aarch64|-x86_64`. */

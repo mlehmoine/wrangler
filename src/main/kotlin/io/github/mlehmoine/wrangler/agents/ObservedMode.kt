@@ -8,15 +8,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * Observed mode (DESIGN §4.2.2), for Claude Code you start yourself in a task's terminal: Claude Code's hooks append
- * each lifecycle event to a per-task inbox file outside the worktree, and Wrangler folds them into the task's status.
- * The hooks go in the worktree's `.claude/settings.local.json`, Claude Code's personal, git-ignored settings.
+ * Observed mode (DESIGN §4.2.2), for Claude Code you start yourself in a task's terminal: Claude Code's hooks write
+ * each lifecycle event to a per-task inbox directory outside the worktree, and Wrangler folds them into the task's
+ * status. The hooks go in the worktree's `.claude/settings.local.json`, Claude Code's personal, git-ignored settings.
  */
 object ClaudeHooks {
     val EVENTS = listOf("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd")
@@ -26,13 +25,43 @@ object ClaudeHooks {
 
     private val PRETTY = Json { prettyPrint = true }
 
+    /** Set in the environment of the agents Wrangler runs in its chat: their Claude Code reads the same settings. */
+    const val CHAT_ENV = "WRANGLER_CHAT"
+
     /**
-     * Appends `{"wrangler_t": <epoch seconds>, "e": <the hook's input>}` as one line to [inbox]. Hook input is one JSON
-     * object; its line breaks are only whitespace between tokens (JSON strings can't hold raw ones), so dropping them is safe.
+     * Writes the hook's input (one JSON object) to a file of its own in [inbox]: `mktemp` makes a unique file, which
+     * is renamed to `.json` once written, so Wrangler only ever sees whole events, and hooks running at the same time
+     * (parallel tool calls) can't mix theirs. Its line breaks are only whitespace between tokens (JSON strings can't
+     * hold raw ones), so dropping them is safe. Does nothing inside Wrangler's own chat sessions ([CHAT_ENV]).
+     *
+     * Every path reads all of stdin: Claude Code writes the input to the hook's pipe, and a hook that exits without
+     * reading it (more than a pipe holds: a big file read or written) makes that write fail.
      */
     fun command(inbox: Path): String {
-        val path = inbox.toString().replace('\\', '/').replace("'", "'\\''")
-        return "{ printf '{\"wrangler_t\":%s,\"e\":' \"\$(date +%s)\"; tr -d '\\r\\n'; echo '}'; } >> '$path' # $MARKER"
+        val dir = inbox.toString().replace('\\', '/').replace("'", "'\\''")
+        return "[ -z \"\$$CHAT_ENV\" ] || { cat >/dev/null; exit 0; }; " +
+            "t=\$(mktemp '$dir'/\"\$(date +%s)-XXXXXXXX\" 2>/dev/null) && tr -d '\\r\\n' > \"\$t\" && mv -f \"\$t\" \"\$t.json\" || cat >/dev/null # $MARKER"
+    }
+
+    /**
+     * The events in [inbox] (each event's JSON, and when it was written), oldest first, removing them. Files a hook
+     * left half-written (it died before the rename) are removed once they're a minute old.
+     */
+    fun drain(inbox: Path, now: Long = System.currentTimeMillis()): List<Pair<String, Long>> {
+        val files = runCatching { Files.list(inbox).use { it.toList() } }.getOrNull() ?: return emptyList()
+        files.filter { !it.fileName.toString().endsWith(".json") }.forEach { f ->
+            if (runCatching { now - Files.getLastModifiedTime(f).toMillis() > 60_000 }.getOrDefault(false)) runCatching { Files.delete(f) }
+        }
+        return files.filter { it.fileName.toString().endsWith(".json") }
+            .mapNotNull { f -> runCatching { f to Files.getLastModifiedTime(f).toMillis() }.getOrNull() }
+            // By file time. Where the file system keeps whole seconds only (HFS+, FAT, SMB), events of the same second
+            // can't be told apart: their order is a guess. APFS, ext4 and NTFS keep finer times.
+            .sortedWith(compareBy({ it.second }, { it.first.fileName.toString() }))
+            .mapNotNull { (f, t) ->
+                val text = runCatching { String(Files.readAllBytes(f), Charsets.UTF_8) }.getOrNull()
+                runCatching { Files.delete(f) }
+                text?.let { it to t }
+            }
     }
 
     /** [settings] (the file's text, or null when there's none) with Wrangler's hooks for [command] added. */
@@ -50,13 +79,23 @@ object ClaudeHooks {
         return PRETTY.encodeToString(JsonElement.serializer(), JsonObject(root + ("hooks" to JsonObject(hooks)))) + "\n"
     }
 
+    /** Whether [settings] has Wrangler's hooks, with [command], for every event. */
+    fun hasHooks(settings: String, command: String): Boolean {
+        val hooks = parse(settings)["hooks"] as? JsonObject ?: return false
+        return EVENTS.all { event ->
+            (hooks[event] as? JsonArray).orEmpty().any { entry ->
+                ((entry as? JsonObject)?.get("hooks") as? JsonArray).orEmpty().any { h ->
+                    ((h as? JsonObject)?.get("command") as? kotlinx.serialization.json.JsonPrimitive)?.content == command
+                }
+            }
+        }
+    }
+
     /** [settings] without Wrangler's hooks; null when nothing else is left, so the file can go. */
     fun withoutHooks(settings: String?): String? {
         val root = withoutOurs(parse(settings))
         return if (root.isEmpty()) null else PRETTY.encodeToString(JsonElement.serializer(), root) + "\n"
     }
-
-    fun installed(settings: String?): Boolean = runCatching { settings?.contains(MARKER) == true }.getOrDefault(false)
 
     private fun parse(text: String?): JsonObject =
         if (text.isNullOrBlank()) JsonObject(emptyMap())
@@ -87,11 +126,9 @@ data class ObservedState(
     val sessionId: String? = null,
     val transcriptPath: String? = null,
 ) {
-    /** One inbox line (see [ClaudeHooks.command]); a line that isn't one is skipped. */
-    fun add(line: String): ObservedState {
-        val o = runCatching { Json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return this
-        val e = o["e"] as? JsonObject ?: return this
-        val t = ((o["wrangler_t"] as? JsonPrimitive)?.longOrNull ?: return this) * 1000
+    /** One hook event's input, written at [t] (see [ClaudeHooks.command]); anything that isn't one is skipped. */
+    fun add(event: String, t: Long): ObservedState {
+        val e = runCatching { Json.parseToJsonElement(event).jsonObject }.getOrNull() ?: return this
         fun str(key: String, from: JsonObject = e) = (from[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val base = copy(lastEventAt = t, sessionId = str("session_id") ?: sessionId, transcriptPath = str("transcript_path") ?: transcriptPath)
         return when (str("hook_event_name")) {
@@ -99,14 +136,18 @@ data class ObservedState(
             "UserPromptSubmit" -> base.copy(state = SessionState.Working, activity = null, turnStartedAt = t)
             "PreToolUse" -> {
                 val input = e["tool_input"] as? JsonObject
-                val plan = if (str("tool_name") == "TodoWrite") todos(input) else base.plan
+                val plan = if (str("tool_name") == "TodoWrite") planItems(input)?.let(SessionManager::planProgress) else base.plan
                 base.copy(state = SessionState.Working, activity = describeTool(str("tool_name"), input), plan = plan,
                     turnStartedAt = base.turnStartedAt ?: t)
             }
             "PostToolUse" -> base.copy(state = SessionState.Working, turnStartedAt = base.turnStartedAt ?: t)
-            "Notification" ->
-                if (str("notification_type") == "idle_prompt") base.copy(state = SessionState.Idle)
-                else base.copy(state = SessionState.AwaitingPermission, activity = "Waiting for you: " + (str("message") ?: "a permission request"))
+            "Notification" -> when (str("notification_type")) {
+                "idle_prompt" -> base.copy(state = SessionState.Idle)
+                // Older Claude Code sends no type, only for permission prompts.
+                "permission_prompt", "elicitation_dialog", null ->
+                    base.copy(state = SessionState.AwaitingPermission, activity = "Waiting for you: " + (str("message") ?: "a permission request"))
+                else -> base   // e.g. auth_success: nothing for you to do
+            }
             "Stop" -> base.copy(state = SessionState.Idle, activity = null, turnStartedAt = null, lastTurnEndedAt = t)
             "SessionEnd" -> base.copy(state = SessionState.Ended(EndReason.EXITED, null), activity = null, turnStartedAt = null)
             else -> this
@@ -119,6 +160,12 @@ data class ObservedState(
     )
 
     companion object {
+        /** Claude Code's tool names → ACP tool kinds, for the chat's tool cards. */
+        fun toolKind(name: String): String = when (name) {
+            "Bash" -> "execute"; "Read" -> "read"; "Edit", "MultiEdit", "Write", "NotebookEdit" -> "edit"
+            "Grep", "Glob" -> "search"; "WebFetch", "WebSearch" -> "fetch"; else -> "other"
+        }
+
         fun describeTool(name: String?, input: JsonObject?): String? {
             fun s(key: String) = (input?.get(key) as? JsonPrimitive)?.content
             fun file(key: String) = s(key)?.let { runCatching { Path.of(it).fileName?.toString() }.getOrNull() ?: it }
@@ -135,25 +182,19 @@ data class ObservedState(
             }
         }
 
-        private fun todos(input: JsonObject?): PlanProgress? {
-            val items = (input?.get("todos") as? JsonArray)?.mapNotNull { it as? JsonObject }?.mapNotNull { t ->
+        /** TodoWrite's input as a plan; null when it has no `todos` list. */
+        fun planItems(input: JsonObject?): List<PlanItem>? =
+            (input?.get("todos") as? JsonArray)?.mapNotNull { it as? JsonObject }?.mapNotNull { t ->
                 val text = (t["content"] as? JsonPrimitive)?.content ?: return@mapNotNull null
                 PlanItem(text, (t["status"] as? JsonPrimitive)?.content ?: "pending")
-            } ?: return null
-            return SessionManager.planProgress(items)
-        }
+            }
 
         /**
          * The start of Claude Code's last reply, from the end of its transcript ([path]). Best effort: the transcript
          * format isn't a public contract, so anything unexpected gives null.
          */
         fun lastReply(path: Path, maxBytes: Int = 256 * 1024): String? = runCatching {
-            val lines = java.io.RandomAccessFile(path.toFile(), "r").use { f ->
-                val start = (f.length() - maxBytes).coerceAtLeast(0)
-                f.seek(start)
-                val bytes = ByteArray((f.length() - start).toInt()).also { f.readFully(it) }
-                String(bytes, Charsets.UTF_8).lines().let { if (start > 0) it.drop(1) else it }
-            }
+            val lines = io.github.mlehmoine.wrangler.util.TextFiles.tail(path, maxBytes.toLong()).lines()
             lines.asReversed().firstNotNullOfOrNull { line ->
                 val o = runCatching { Json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return@firstNotNullOfOrNull null
                 if ((o["type"] as? JsonPrimitive)?.content != "assistant") return@firstNotNullOfOrNull null
@@ -164,14 +205,10 @@ data class ObservedState(
             }
         }.getOrNull()
 
-        /** Folds a whole inbox. */
-        fun of(lines: Sequence<String>, initial: ObservedState = ObservedState()) = lines.fold(initial) { s, l -> s.add(l) }
+        /** Folds events from [ClaudeHooks.drain]. */
+        fun of(events: List<Pair<String, Long>>, initial: ObservedState = ObservedState()) = events.fold(initial) { s, (e, t) -> s.add(e, t) }
     }
 }
-
-/** The settings file's path and whether Wrangler's hooks are in it. */
-internal fun hooksInstalled(worktree: Path): Boolean =
-    worktree.resolve(ClaudeHooks.SETTINGS).let { Files.isRegularFile(it) && ClaudeHooks.installed(runCatching { Files.readString(it) }.getOrNull()) }
 
 /**
  * Claude Code's JSONL transcript as [AgentEvent]s, for the read-only view of a terminal session (DESIGN §4.2.2).
@@ -228,16 +265,8 @@ object ClaudeTranscript {
         val name = (c["name"] as? JsonPrimitive)?.content ?: "Tool"
         val input = c["input"] as? JsonObject
         fun s(key: String) = (input?.get(key) as? JsonPrimitive)?.content
-        if (name == "TodoWrite") {
-            val items = (input?.get("todos") as? JsonArray)?.mapNotNull { it as? JsonObject }?.mapNotNull { td ->
-                PlanItem((td["content"] as? JsonPrimitive)?.content ?: return@mapNotNull null, (td["status"] as? JsonPrimitive)?.content ?: "pending")
-            } ?: return emptyList()
-            return listOf(AgentEvent.PlanUpdated(items, t))
-        }
-        val kind = when (name) {
-            "Bash" -> "execute"; "Read" -> "read"; "Edit", "MultiEdit", "Write", "NotebookEdit" -> "edit"
-            "Grep", "Glob" -> "search"; "WebFetch", "WebSearch" -> "fetch"; else -> "other"
-        }
+        if (name == "TodoWrite") return listOfNotNull(ObservedState.planItems(input)?.let { AgentEvent.PlanUpdated(it, t) })
+        val kind = ObservedState.toolKind(name)
         val path = s("file_path") ?: s("notebook_path")
         val diffs = when {
             path == null -> emptyList()

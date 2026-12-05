@@ -11,9 +11,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.BufferedReader
 import java.io.InputStream
@@ -22,7 +20,7 @@ import java.io.Writer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-class RpcException(val code: Int, message: String, val data: JsonElement? = null) : Exception(message)
+class RpcException(val code: Int, message: String) : Exception(message)
 
 /**
  * JSON-RPC 2.0, one message per line (ACP stdio transport). Malformed lines are reported via [onMalformed]
@@ -56,7 +54,8 @@ class JsonRpcConnection(
                         null
                     }
                     if (msg == null) { onMalformed(line); continue }
-                    dispatch(msg)
+                    // A message of the wrong shape is skipped like an unparseable line: it mustn't end the connection.
+                    try { dispatch(msg) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { onMalformed(line) }
                 }
             } finally {
                 closed = true
@@ -83,7 +82,7 @@ class JsonRpcConnection(
                     errorResponse(id, -32603, e.message ?: e.toString())
                 }
                 // The agent may be gone by now (e.g. stopped while a permission question was open).
-                runCatching { send(response) }
+                runCatching { sendOnIo(response) }
             }
             method != null -> runCatching { onNotification(method, msg["params"]) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             id != null -> {
@@ -92,7 +91,7 @@ class JsonRpcConnection(
                 val error = msg["error"] as? JsonObject
                 if (error != null) {
                     deferred.completeExceptionally(
-                        RpcException(error["code"]?.jsonPrimitive?.int ?: -32603, error["message"]?.jsonPrimitive?.content ?: "error", error["data"])
+                        RpcException((error["code"] as? JsonPrimitive)?.intOrNull ?: -32603, (error["message"] as? JsonPrimitive)?.content ?: "error")
                     )
                 } else {
                     deferred.complete(msg["result"] ?: JsonNull)
@@ -109,7 +108,7 @@ class JsonRpcConnection(
             // Checked after registering: either this sees the close, or the reader's cleanup sees this request.
             if (closed) throw connectionClosed()
             try {
-                send(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("method", method); put("params", params) })
+                sendOnIo(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("method", method); put("params", params) })
             } catch (e: java.io.IOException) {
                 throw RpcException(CONNECTION_CLOSED, "Connection closed: ${e.message}")
             }
@@ -122,6 +121,9 @@ class JsonRpcConnection(
     fun notify(method: String, params: JsonElement) {
         send(buildJsonObject { put("jsonrpc", "2.0"); put("method", method); put("params", params) })
     }
+
+    /** A write blocks while the agent isn't reading (its stdin pipe is full): never on a thread of the Default pool. */
+    private suspend fun sendOnIo(msg: JsonObject) = kotlinx.coroutines.withContext(Dispatchers.IO) { send(msg) }
 
     private fun send(msg: JsonObject) {
         synchronized(writer) {

@@ -76,6 +76,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         /** Logs from before they were kept per task are read from the shared folder. */
         private val log = EventLog(sessionsDir.resolve(EventLog.safeName(taskId)), legacyDir = sessionsDir)
         private var reducer = ChatReducer()
+        /** Each new reducer's keys differ from the last one's, so an item never inherits another's expanded state. */
+        private var generation = 0
         private val _state = MutableStateFlow(ChatState())
         val state: StateFlow<ChatState> = _state.asStateFlow()
         val lock = Mutex()
@@ -88,7 +90,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val effortsReportedBy = MutableStateFlow<String?>(null)
         /** Counts effort reports, to wait for the new levels after a model switch. */
         val effortReports = MutableStateFlow(0)
-        var collector: Job? = null
+        @Volatile var collector: Job? = null
         /** The coroutine starting an agent, so Stop can cancel a start that hangs (e.g. an agent that never answers). */
         @Volatile var starting: Job? = null
         /** Counts Stops, so a send queued behind a start that Stop cancelled doesn't start the agent again. */
@@ -97,6 +99,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         @Volatile var declinedForTerminal = false
         /** Held for a whole prompt turn (see [send]). */
         val turn = Mutex()
+        /** The agent of the chat's last session; logs from before the rename call Claude Code "acp". */
+        val lastAgentId: String? get() = state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
         /** The session, while its events are still arriving. Judged by the collector, which ends when the session does. */
         val liveSession: AgentSession? get() = session?.takeIf { collector?.isActive == true }
         private val pendingLog = ArrayList<AgentEvent>()
@@ -124,7 +128,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         /** A terminal session's conversation ([ObservedSessions]): [events] are added to what was shown for [sessionId]. */
         @Synchronized
         fun showTerminal(sessionId: String, events: List<AgentEvent>, live: Boolean) {
-            if (terminalSession != sessionId) { terminalReducer = ChatReducer("term-"); terminalSession = sessionId }
+            if (terminalSession != sessionId) { terminalReducer = ChatReducer("term${++generation}-"); terminalSession = sessionId }
             val s = terminalReducer!!.applyAll(events)
             // A transcript has no turn ends: nothing in it is still streaming.
             val items = s.items.map { if (it is ChatItem.AssistantMsg && it.streaming) it.copy(streaming = false) else it }
@@ -190,7 +194,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         fun forgetSession(id: String) {
             log.delete(id)
             tasks.updateTask(taskId, touch = false) { sessionIds.remove(id) }
-            reducer = ChatReducer()
+            reducer = ChatReducer("g${++generation}-")
             tasks.model.value.task(taskId)?.let(::loadHistory)
         }
 
@@ -242,9 +246,15 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         }
     }
 
+    /** The task's chat if it's open (never created, unlike [chat]). */
+    fun existingChat(taskId: String): TaskChat? = chats[taskId]
+
     fun chat(taskId: String): TaskChat = chats.computeIfAbsent(taskId) { id ->
         TaskChat(id).also { c -> tasks.model.value.task(id)?.let(c::loadHistory) }
     }
+
+    /** The processes of the agents running in chats: what they start isn't an agent in a terminal. */
+    fun agentPids(): Set<Long> = chats.values.mapNotNull { it.liveSession?.pid }.toSet()
 
     fun status(taskId: String): SessionState {
         val chat = chats[taskId] ?: return SessionState.NotStarted
@@ -286,6 +296,10 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         chats[taskId]?.session?.answerPermission(requestId, optionId)
     }
 
+    /** The task's chat and its running session, if one is running. */
+    private fun running(taskId: String): Pair<TaskChat, AgentSession>? =
+        chats[taskId]?.let { chat -> chat.session?.takeIf { chat.state.value.session.running }?.let { chat to it } }
+
     fun interrupt(taskId: String) = scope.launch { runCatching { chats[taskId]?.session?.interrupt() } }
 
     /**
@@ -294,8 +308,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
      */
     fun setMode(taskId: String, modeId: String) = scope.launch {
         tasks.updateTask(taskId, touch = false) { this.modeId = modeId }
-        val chat = chats[taskId] ?: return@launch
-        val session = chat.session?.takeIf { chat.state.value.session.running } ?: return@launch
+        val (chat, session) = running(taskId) ?: return@launch
         if (chat.state.value.currentMode == modeId) return@launch
         runCatching { session.setMode(modeId) }.onFailure {
             chat.accept(AgentEvent.Error("Couldn't change mode: ${it.message}"))
@@ -308,8 +321,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
      */
     fun setModel(taskId: String, modelId: String) = scope.launch {
         tasks.updateTask(taskId, touch = false) { this.modelId = modelId }
-        val chat = chats[taskId] ?: return@launch
-        val session = chat.session?.takeIf { chat.state.value.session.running } ?: return@launch
+        val (chat, session) = running(taskId) ?: return@launch
         if (chat.state.value.currentModel == modelId) return@launch
         val reportsBefore = chat.effortReports.value
         runCatching { session.setModel(modelId) }.onFailure {
@@ -327,8 +339,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
      */
     fun setEffort(taskId: String, effortId: String) = scope.launch {
         tasks.updateTask(taskId, touch = false) { this.effortId = effortId }
-        val chat = chats[taskId] ?: return@launch
-        val session = chat.session?.takeIf { chat.state.value.session.running } ?: return@launch
+        val (chat, session) = running(taskId) ?: return@launch
         val state = chat.state.value
         if (state.currentEffort == effortId || state.efforts.none { it.id == effortId }) return@launch
         runCatching { session.setEffort(effortId) }.onFailure {
@@ -447,6 +458,21 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         }
     }
 
+    /**
+     * The task was removed: stops its agent and drops its chat, its session logs and its other files (setup logs,
+     * the hooks inbox). Its chat tabs must be closed first.
+     */
+    suspend fun forget(taskId: String) {
+        stopNow(taskId)
+        chats.remove(taskId)
+        // Only an id that is a plain directory name of its own: never the data directory, nor the shared sessions folder.
+        if (!isOwnDirName(taskId)) return
+        withContext(Dispatchers.IO) {
+            for (dir in listOf(sessionsDir.resolve(EventLog.safeName(taskId)), tasks.taskDir(taskId)))
+                runCatching { io.github.mlehmoine.wrangler.agents.registry.AgentInstaller.deleteTree(dir) }
+        }
+    }
+
     /** Stops the current session and starts a new one; the old transcript stays as history. */
     fun newSession(taskId: String) = scope.launch {
         stopNow(taskId)
@@ -459,8 +485,16 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     ): AgentSession? {
         val chat = chat(taskId)
         return chat.lock.withLock {
-            chat.liveSession?.let { return@withLock it }
             if (chat.stops.get() != stopsBefore) return@withLock null   // Stop was pressed while this waited
+            if (tasks.isRemoving(taskId)) {
+                chat.accept(AgentEvent.Note("The task is being removed: nothing was started or sent."))
+                return@withLock null
+            }
+            chat.liveSession?.let { live ->
+                if (takeOver == null) return@withLock live
+                // A send started a session between the take-over's stop and here: the take-over wins.
+                live.stop(); chat.collector?.join(); chat.session = null
+            }
             chat.declinedForTerminal = !okAlongsideTerminal(taskId, chat)
             if (chat.declinedForTerminal) return@withLock null
             chat.starting = currentCoroutineContext()[Job]
@@ -493,10 +527,11 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
      * chat, showing its history as the agent replays it. Claude Code's ACP sessions and its CLI's share ids and storage.
      */
     fun takeOver(taskId: String, sessionId: String) = scope.launch {
+        val chat = chat(taskId)
         stopNow(taskId)
-        if (tasks.model.value.task(taskId)?.sessionIds?.contains(sessionId) == true) chat(taskId).forgetSession(sessionId)
         tasks.updateTask(taskId, touch = false) { agentId = ClaudeCodeAdapter.ID }
-        ensureSession(taskId, fresh = false, takeOver = sessionId)
+        // Counted from after the stop above, so a send that slipped in between doesn't make the take-over a plain resume.
+        ensureSession(taskId, fresh = false, stopsBefore = chat.stops.get(), takeOver = sessionId)
     }
 
     /**
@@ -506,15 +541,17 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     suspend fun handOffToTerminal(taskId: String): String? {
         val chat = chat(taskId)
         val id = tasks.model.value.task(taskId)?.sessionIds?.lastOrNull() ?: return null
-        val agent = chat.state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
+        val agent = chat.lastAgentId
         if (agent != ClaudeCodeAdapter.ID) return null
         stopNow(taskId)
         chat.accept(AgentEvent.Note("Continued in the terminal (claude --resume $id). Take Over in Chat brings it back here when it ends."))
         return id
     }
 
-    /** With [TaskChat.lock] held. */
-    /** [takeOver]: a Claude Code session from the terminal to resume, with its history shown. */
+    /**
+     * With [TaskChat.lock] held. [takeOver]: a Claude Code session from the terminal to resume, with its history shown;
+     * if it can't be resumed, nothing starts (and the chat keeps what it had of it).
+     */
     private suspend fun startSession(taskId: String, chat: TaskChat, fresh: Boolean, takeOver: String? = null): AgentSession? {
         // Nothing from the previous session applies to the new one: its log, nor what it reported.
         chat.session = null
@@ -548,7 +585,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         )
         tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, "Starting ${adapter.displayName}"))
         // Only resume a session that belongs to this agent; after switching agents, start fresh.
-        val lastAgent = chat.state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
+        val lastAgent = chat.lastAgentId
         val resumeId = takeOver ?: if (fresh || lastAgent != adapter.id) null else task.sessionIds.lastOrNull()
         val session = try {
             if (resumeId != null) {
@@ -559,6 +596,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if (takeOver != null) throw e
                     LOG.info("Resume of $resumeId failed, starting a new session", e)
                     // DESIGN §4.2.1: the old session stays in the chat as a read-only record; the new one starts without it.
                     chat.accept(AgentEvent.Note("Couldn't resume the previous session (${e.message}). Its messages above are kept " +
@@ -579,6 +617,9 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             chat.publishStatus(null)
             return null
         }
+        // A session taken over before, then continued in the terminal: its log here is only the start of it. Replaced by
+        // the replay, now that the session is open (the replay is only collected below).
+        if (takeOver != null && takeOver in task.sessionIds) chat.forgetSession(takeOver)
         chat.session = session
         chat.collector = scope.launch { session.events.collect { chat.accept(it) } }
         applyPreferredMode(taskId, chat, session)
@@ -612,15 +653,17 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             return emptyList()
         }
         // The file as written (before ${VAR}s are filled in), so an edit to it asks again.
-        val key = "mcp\u0000" + java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+        val key = "mcp\u0000" + io.github.mlehmoine.wrangler.util.Hashes.sha256(text.toByteArray())
         if (tasks.isScriptApproved(key)) return servers
         if (key in declinedMcp) return emptyList()
         val ok = withContext(Dispatchers.EDT) {
             com.intellij.openapi.ui.Messages.showYesNoDialog(
                 project,
                 "This repository's ${McpConfig.FILE_NAME} gives agents these MCP servers:\n\n" +
-                    servers.joinToString("\n") { "  ${it.name}: ${it.describe()}" } +
-                    "\n\nCommands among them will run with your permissions. Give them to ${adapter.displayName}?",
+                    // As written: ${VAR}s name the variables of yours each server would receive.
+                    McpConfig.parse(text, null).joinToString("\n") { "  ${it.name}: ${it.describe()}" } +
+                    "\n\nCommands among them will run with your permissions, and each server gets the variables named " +
+                    "above. Give them to ${adapter.displayName}?",
                 "Use the Repository's MCP Servers?",
                 "Allow", "Don't Allow", com.intellij.openapi.ui.Messages.getWarningIcon(),
             ) == com.intellij.openapi.ui.Messages.YES
@@ -654,6 +697,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     }
 
     companion object {
+        /** A task id that is a directory name of its own: letters, digits, `_` and `-` (as ids are made), never `.` or `sessions`. */
+        internal fun isOwnDirName(taskId: String) = taskId.matches(Regex("[A-Za-z0-9_-]+")) && taskId != "sessions"
         private val LOG = logger<SessionManager>()
         /**
          * How long to wait for a session to report its modes, models or effort levels. They come with the agent's

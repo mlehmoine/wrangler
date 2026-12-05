@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AttentionNotifier internal constructor(private val ctx: RepoContext) {
     private val started = AtomicBoolean()
     private var last: Map<String, TaskStatus>? = null
+    /** When each task's last balloon was shown. Read and written on the EDT only. */
     private val lastNotified = HashMap<String, Long>()
 
     fun start() {
@@ -39,16 +40,9 @@ class AttentionNotifier internal constructor(private val ctx: RepoContext) {
                 val now = statuses(model)
                 val changed = transitions(last, now)
                 last = now
-                changed.forEach { (taskId, status) -> if (allowed(taskId)) launch { notifyLater(taskId, status) } }
+                changed.forEach { (taskId, status) -> launch { notifyLater(taskId, status) } }
             }
         }
-    }
-
-    private fun allowed(taskId: String): Boolean {
-        val now = System.currentTimeMillis()
-        if (now - (lastNotified[taskId] ?: 0) < MIN_GAP_MS) return false
-        lastNotified[taskId] = now
-        return true
     }
 
     /** After a moment, so a turn that ends while you watch is marked read first, and only if it still applies. */
@@ -61,6 +55,10 @@ class AttentionNotifier internal constructor(private val ctx: RepoContext) {
         if (task.archived || model.status(task) != status) return
         withContext(Dispatchers.EDT) {
             if (chatInView(taskId)) return@withContext
+            // Only balloons actually shown count towards the gap: one dropped above mustn't silence the next.
+            val now = System.currentTimeMillis()
+            if (now - (lastNotified[taskId] ?: 0) < MIN_GAP_MS) return@withContext
+            lastNotified[taskId] = now
             val project = ctx.projectFor(task.worktreePath) ?: return@withContext
             val text = message(task, status, model)
             NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")

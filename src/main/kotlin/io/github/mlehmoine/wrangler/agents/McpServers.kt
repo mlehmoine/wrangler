@@ -25,10 +25,17 @@ data class McpServer(
 ) {
     enum class Transport(val value: String) { STDIO("stdio"), HTTP("http"), SSE("sse") }
 
-    /** For the approval dialog: what will run, or where it connects. */
-    fun describe(): String = when (transport) {
-        Transport.STDIO -> (listOf(command) + args).joinToString(" ")
-        else -> "$url (${transport.value})"
+    /**
+     * For the approval dialog: what will run, or where it connects, and what it's given (environment, headers). Meant
+     * for a server parsed without expansion, so `${VAR}`s show which of your variables it would receive.
+     */
+    fun describe(): String {
+        fun given(label: String, m: Map<String, String>) =
+            if (m.isEmpty()) "" else " [$label: " + m.entries.joinToString(", ") { (k, v) -> "$k=$v" } + "]"
+        return when (transport) {
+            Transport.STDIO -> (listOf(command) + args).joinToString(" ") + given("env", env)
+            else -> "$url (${transport.value})" + given("headers", headers)
+        }
     }
 
     /** ACP's `McpServer`: stdio has no `type`; env and headers are lists of `{name, value}`. */
@@ -60,8 +67,8 @@ object McpConfig {
 
     fun file(dir: Path): Path? = dir.resolve(FILE_NAME).takeIf { Files.isRegularFile(it) }
 
-    /** Throws when the file isn't valid JSON; entries it can't use are skipped. */
-    fun parse(text: String, env: Map<String, String>): List<McpServer> {
+    /** Throws when the file isn't valid JSON; entries it can't use are skipped. With [env] null, `${VAR}`s are kept as written. */
+    fun parse(text: String, env: Map<String, String>?): List<McpServer> {
         val root = JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error("$FILE_NAME isn't a JSON object")
         val servers = root["mcpServers"] as? JsonObject ?: return emptyList()
         return servers.mapNotNull { (name, value) ->
@@ -85,7 +92,7 @@ object McpConfig {
     private val VAR = Regex("""\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?}""")
 
     /** `${VAR}` → its value (empty if unset); `${VAR:-default}` → its value, or default when unset or empty. */
-    fun expand(s: String, env: Map<String, String>): String = VAR.replace(s) { m ->
+    fun expand(s: String, env: Map<String, String>?): String = if (env == null) s else VAR.replace(s) { m ->
         val value = env[m.groupValues[1]]
         if (m.groups[2] != null) value?.ifEmpty { null } ?: m.groupValues[2] else value.orEmpty()
     }

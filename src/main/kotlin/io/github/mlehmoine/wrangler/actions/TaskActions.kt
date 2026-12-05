@@ -39,19 +39,15 @@ abstract class TaskAction : DumbAwareAction() {
     }
 }
 
-class NewTaskAction : DumbAwareAction() {
+open class NewTaskAction : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun actionPerformed(e: AnActionEvent) {
         NewTaskDialog.show(e.project ?: return, e.getData(WranglerDataKeys.FOLDER)?.id)
     }
 }
 
-class NewTaskInFolderAction : DumbAwareAction() {
-    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+class NewTaskInFolderAction : NewTaskAction() {
     override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = e.getData(WranglerDataKeys.FOLDER) != null }
-    override fun actionPerformed(e: AnActionEvent) {
-        NewTaskDialog.show(e.project ?: return, e.getData(WranglerDataKeys.FOLDER)?.id)
-    }
 }
 
 class OpenChatAction : TaskAction() {
@@ -147,13 +143,12 @@ class ArchiveTaskAction : TaskAction() {
         val sessions = SessionManager.getInstance(e.project!!)
         val unarchive = tasks(e).all { it.archived }
         if (unarchive) {
-            val holder = service.model.value.mainCheckoutHolder
             for (t in tasks(e)) {
-                if (t.mainCheckout && holder != null && holder.id != t.id) {
-                    Messages.showWarningDialog(e.project, "“${holder.name}” is using the main checkout.", "Unarchive")
-                    continue
+                // Re-checked by the service for each task: two archived main-checkout tasks can't both come back.
+                try { service.setArchived(t.id, false) } catch (ex: IllegalStateException) {
+                    val holder = service.model.value.mainCheckoutHolder
+                    Messages.showWarningDialog(e.project, "“${holder?.name}” is using the main checkout, so “${t.name}” stays archived.", "Unarchive")
                 }
-                service.setArchived(t.id, false)
             }
         } else {
             // Archive stops agents, but never while one is Working (DESIGN §3.6, §3.8).
@@ -257,7 +252,8 @@ class ContinueInTerminalAction : TaskAction() {
             suspend fun fail(text: String) = withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, text, "Continue in Terminal") }
             val claude = io.github.mlehmoine.wrangler.agents.CommandAgent.resolve("claude")
                 ?: return@launch fail("Claude Code's command, claude, isn't on your shell PATH. Install Claude Code, then try again.")
-            val id = task.sessionIds.last()
+            // The id comes from the agent and goes on a command line: only what a session id looks like.
+            val id = task.sessionIds.last().takeIf { SESSION_ID.matches(it) } ?: return@launch fail("This chat's session id can't be resumed in a terminal.")
             if (io.github.mlehmoine.wrangler.agents.ClaudeSessions.transcript(id) == null)
                 return@launch fail("Claude Code has no saved transcript for this chat's session, so claude --resume can't continue it. " +
                     "(This happens after a plan is accepted with a fresh context.)")
@@ -325,6 +321,9 @@ class RefreshAction : DumbAwareAction() {
 }
 
 /** A window opened on a worktree lists only that worktree's task, so folders and filters don't apply there. */
+private val SESSION_ID = Regex("[A-Za-z0-9_-]{1,128}")
+
+
 private fun inWorktreeWindow(e: AnActionEvent) = e.project?.let { io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(it).scopedWorktree } != null
 
 class FilterGroup : DefaultActionGroup() {
@@ -379,14 +378,12 @@ class DeleteFolderAction : FolderAction() {
     }
 }
 
-class MoveFolderUpAction : FolderAction() {
+abstract class MoveFolderAction(private val delta: Int) : FolderAction() {
     override fun actionPerformed(e: AnActionEvent) {
-        TaskService.getInstance(e.project!!).moveFolder(e.getData(WranglerDataKeys.FOLDER)?.id ?: return, -1)
+        TaskService.getInstance(e.project!!).moveFolder(e.getData(WranglerDataKeys.FOLDER)?.id ?: return, delta)
     }
 }
 
-class MoveFolderDownAction : FolderAction() {
-    override fun actionPerformed(e: AnActionEvent) {
-        TaskService.getInstance(e.project!!).moveFolder(e.getData(WranglerDataKeys.FOLDER)?.id ?: return, +1)
-    }
-}
+class MoveFolderUpAction : MoveFolderAction(-1)
+
+class MoveFolderDownAction : MoveFolderAction(+1)

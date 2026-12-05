@@ -21,12 +21,18 @@ object AcpJsonAgents {
 
     fun defaultFile(): Path = Path.of(System.getProperty("user.home"), ".jetbrains", "acp.json")
 
+    /** The file's agents, read again only when it changes: the chat asks on the EDT, on every update. */
     fun load(file: Path = defaultFile()): List<AcpJsonAgent> {
-        if (!Files.isRegularFile(file)) return emptyList()
-        return runCatching { parse(Files.readString(file)) }.getOrElse {
+        val stamp = runCatching { Files.getLastModifiedTime(file).toMillis() to Files.size(file) }.getOrNull() ?: return emptyList()
+        cache?.let { (f, st, agents) -> if (f == file && st == stamp) return agents }
+        val agents = runCatching { parse(Files.readString(file)) }.getOrElse {
             LOG.warn("Ignoring unreadable $file: ${it.message}"); emptyList()
         }
+        cache = Triple(file, stamp, agents)
+        return agents
     }
+
+    @Volatile private var cache: Triple<Path, Pair<Long, Long>, List<AcpJsonAgent>>? = null
 
     fun parse(text: String): List<AcpJsonAgent> {
         val root = JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: return emptyList()
@@ -67,7 +73,6 @@ object AgentRegistry {
             AcpJsonAgents.load()
     }
 
-    /** The agent with [id], else the built-in default (Claude Code). */
     /**
      * The agent with [id]; for no id (a task that never chose), the default one. An id that's gone (removed or renamed
      * in Settings) is null: quietly starting a different agent would be a surprise.

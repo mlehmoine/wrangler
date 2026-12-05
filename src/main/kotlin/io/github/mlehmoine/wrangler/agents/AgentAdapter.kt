@@ -55,8 +55,10 @@ data class AuthMethod(
     val vars: List<String> = emptyList(),
 )
 
-/** The agent needs a sign-in: its methods, and the command that started it (for `terminal` sign-in). */
-/** [command] and [env] are how the agent is launched, for a `terminal` sign-in to run with the method's extra arguments. */
+/**
+ * The agent needs a sign-in: its methods, and how it was launched ([command], [env]), for a `terminal` sign-in to run
+ * with the method's extra arguments.
+ */
 data class SignInRequest(val agentName: String, val methods: List<AuthMethod>, val command: List<String>, val env: Map<String, String> = emptyMap())
 
 /** The user chose not to sign in, or must finish elsewhere (a terminal, an environment variable) and try again. */
@@ -70,6 +72,8 @@ interface ClientFileOps {
 
 interface AgentSession {
     val sessionId: String
+    /** The agent's process, when it has one: what it starts doesn't count as an agent in the terminal. */
+    val pid: Long? get() = null
     val events: Flow<AgentEvent>
     suspend fun sendPrompt(text: String)
     suspend fun answerPermission(requestId: String, optionId: String?)

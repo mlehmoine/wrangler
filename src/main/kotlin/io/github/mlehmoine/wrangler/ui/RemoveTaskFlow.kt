@@ -33,10 +33,16 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         val repo = service.repoRoot() ?: return
         val remover = TaskRemover(repo, service.ops)
         val sessions = io.github.mlehmoine.wrangler.agents.SessionManager.getInstance(project)
-        if (sessions.status(task.id).busy) {   // DESIGN §3.6 rule 3
-            ui { Messages.showWarningDialog(project, "The agent is working in “${task.name}”. Interrupt or stop it before removing the task.", "Remove Task") }
+        blocker(project, task)?.let { why ->   // DESIGN §3.6 rule 3
+            ui { Messages.showWarningDialog(project, "$why Remove the task once it has stopped.", "Remove Task") }
             return
         }
+        try { remove(remover, sessions) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            ui { Messages.showErrorDialog(project, "Removing “${task.name}” failed:\n${e.message}", "Remove Task") }
+        }
+    }
+
+    private suspend fun remove(remover: TaskRemover, sessions: io.github.mlehmoine.wrangler.agents.SessionManager) {
         var check = withBackgroundProgress(project, "Checking “${task.name}” for uncommitted work") { remover.check(task) }
         var discard: Set<String>? = null
 
@@ -53,7 +59,8 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                     }
                     check = withBackgroundProgress(project, "Checking worktree") { remover.check(task) }
                     if (check is TaskRemover.Check.Dirty) {
-                        ui { Messages.showErrorDialog(project, "The worktree still has changes after committing (a hook may have modified files).", "Remove Task") }
+                        ui { Messages.showErrorDialog(project, "The worktree still has changes after committing: a hook may have modified files, or a submodule has changes, " +
+                            "which must be committed inside the submodule.", "Remove Task") }
                         return
                     }
                 }
@@ -73,11 +80,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                         "End task “${task.name}”? Wrangler touches no files and deletes no branch; the work stays in your checkout.",
                         "Finish Task", "Finish", "Cancel", null) == Messages.OK
                 }
-                if (ok && !agentStartedWorking(sessions)) {
-                    sessions.stopNow(task.id)
-                    ui { io.github.mlehmoine.wrangler.ui.chat.ChatFiles.closeEverywhere(task.id) }
-                    service.forgetTask(task.id)
-                }
+                if (ok) removing { if (!agentStartedWorking()) forget(project, task) }
                 return
             }
             is TaskRemover.Check.Clean -> {
@@ -96,7 +99,23 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         }
 
         // Only now that the user has confirmed: cancelling must leave the agent as it was.
-        if (agentStartedWorking(sessions)) return
+        removing { finish(remover, sessions, deleteBranch, discard) }
+    }
+
+    /**
+     * Runs [block] with the task marked as being removed, so that no agent starts or takes a prompt meanwhile (the
+     * removal runs in the background, and the chat stays open).
+     */
+    private suspend fun removing(block: suspend () -> Unit) {
+        if (!service.beginRemoval(task.id)) {
+            ui { Messages.showWarningDialog(project, "“${task.name}” is already being removed.", "Remove Task") }
+            return
+        }
+        try { block() } finally { service.endRemoval(task.id) }
+    }
+
+    private suspend fun finish(remover: TaskRemover, sessions: io.github.mlehmoine.wrangler.agents.SessionManager, deleteBranch: Boolean, discard: Set<String>?) {
+        if (agentStartedWorking()) return
         sessions.stopNow(task.id)
         var runTeardown = true
         while (true) {
@@ -105,9 +124,9 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                 remover.remove(task, deleteBranch, discard, if (runTeardown) ({ setup.runTeardown(task) }) else null)
             }
             when (result) {
-                TaskRemover.Result.Removed -> { closeChat(); service.forgetTask(task.id); service.refreshGit(); return }
+                TaskRemover.Result.Removed -> { forget(project, task); service.refreshGit(); return }
                 is TaskRemover.Result.BranchKept -> {
-                    closeChat(); service.forgetTask(task.id); service.refreshGit()
+                    forget(project, task); service.refreshGit()
                     ui { Messages.showWarningDialog(project, "Worktree removed, but the branch was kept:\n${result.message}", "Remove Task") }
                     return
                 }
@@ -120,6 +139,10 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                     }
                     when (choice) { 0 -> {}; 1 -> runTeardown = false; else -> return }
                 }
+                is TaskRemover.Result.Changed -> {
+                    ui { Messages.showErrorDialog(project, "Nothing was removed. ${result.message}" + (if (result.files.isEmpty()) "." else ":\n\n${fileList(result.files)}"), "Remove Task") }
+                    return
+                }
                 is TaskRemover.Result.GitRefused -> {
                     ui { Messages.showErrorDialog(project, "git refused to remove the worktree:\n${result.message}\n\n${fileList(result.files)}", "Remove Task") }
                     return
@@ -128,10 +151,10 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         }
     }
 
-    /** The agent may have been given work while the dialogs were open: don't kill that. */
-    private suspend fun agentStartedWorking(sessions: io.github.mlehmoine.wrangler.agents.SessionManager): Boolean {
-        if (!sessions.status(task.id).busy) return false
-        ui { Messages.showWarningDialog(project, "The agent started working in “${task.name}”. Interrupt or stop it, then remove the task again.", "Remove Task") }
+    /** The agent may have been given work, or setup started, while the dialogs were open: don't kill that. */
+    private suspend fun agentStartedWorking(): Boolean {
+        val why = blocker(project, task) ?: return false
+        ui { Messages.showWarningDialog(project, "$why Remove the task again once it has stopped.", "Remove Task") }
         return true
     }
 
@@ -177,7 +200,28 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         }
     }
 
-    private suspend fun closeChat() = ui { io.github.mlehmoine.wrangler.ui.chat.ChatFiles.closeEverywhere(task.id) }
+    companion object {
+        /**
+         * Why [task] can't be removed right now, or null: its chat agent is working, an agent runs in its terminal, or
+         * its setup script is running. Shared by Remove Task and Clean Up.
+         */
+        fun blocker(project: Project, task: TaskRecord): String? {
+            val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
+            return when {
+                ctx.sessions.status(task.id).busy -> "The agent is working in “${task.name}”."
+                ctx.observed.isLive(task.id) -> "${ctx.observed.liveAgent(task.id) ?: "An agent"} is running in “${task.name}”'s terminal."
+                ctx.tasks.isSetupRunning(task.id) -> "The setup script is running for “${task.name}”."
+                else -> null
+            }
+        }
 
-    private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
+        /** After removal: closes the task's chat everywhere, stops and drops its agent and files, and drops the record. */
+        suspend fun forget(project: Project, task: TaskRecord) {
+            ui { io.github.mlehmoine.wrangler.ui.chat.ChatFiles.closeEverywhere(task.id) }
+            io.github.mlehmoine.wrangler.agents.SessionManager.getInstance(project).forget(task.id)
+            TaskService.getInstance(project).forgetTask(task.id)
+        }
+
+        internal suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
+    }
 }

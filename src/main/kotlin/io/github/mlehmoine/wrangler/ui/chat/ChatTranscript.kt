@@ -45,6 +45,18 @@ import io.github.mlehmoine.wrangler.agents.ToolStatus
 import kotlinx.coroutines.delay
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling
+import org.jetbrains.jewel.intui.markdown.bridge.create
+import org.jetbrains.jewel.intui.markdown.bridge.styling.create
+import org.jetbrains.jewel.intui.markdown.bridge.styling.extensions.github.tables.create
+import org.jetbrains.jewel.markdown.extensions.autolink.AutolinkProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughRendererExtension
+import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
+import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
+import org.jetbrains.jewel.markdown.processing.MarkdownProcessor
+import org.jetbrains.jewel.markdown.rendering.MarkdownBlockRenderer
+import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.OutlinedButton
@@ -61,7 +73,13 @@ fun ChatTranscript(
     onPermission: (requestId: String, optionId: String?) -> Unit,
     onOpenPath: (path: String) -> Unit,
 ) {
-    ProvideMarkdownStyling {
+    // GitHub's tables, ~~strikethrough~~ and bare links, as agents write them; the plain bridge setup has none.
+    val styling = remember(JewelTheme.instanceUuid) { MarkdownStyling.create() }
+    val processor = remember { MarkdownProcessor(listOf(GitHubTableProcessorExtension, GitHubStrikethroughProcessorExtension(), AutolinkProcessorExtension)) }
+    val renderer = remember(styling) {
+        MarkdownBlockRenderer.create(styling, listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension))
+    }
+    ProvideMarkdownStyling(markdownStyling = styling, markdownProcessor = processor, markdownBlockRenderer = renderer) {
         Column(Modifier.fillMaxSize().background(JewelTheme.globalColors.panelBackground)) {
             if (state.plan.isNotEmpty()) PlanPanel(state.plan)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -93,7 +111,7 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
         items(items, key = { it.key }) { item ->
             when (item) {
                 is ChatItem.UserMsg -> UserMessage(item)
-                is ChatItem.AssistantMsg -> AssistantMessage(item)
+                is ChatItem.AssistantMsg -> AssistantMessage(item, onOpenPath)
                 is ChatItem.Thought -> ThoughtItem(item)
                 is ChatItem.ToolCard -> ToolCardItem(item, onOpenPath)
                 is ChatItem.PermissionCard -> PermissionCardItem(item, onPermission, onOpenPath)
@@ -125,26 +143,52 @@ private fun UserMessage(m: ChatItem.UserMsg) {
     }
 }
 
+/** What clicking a link in agent output does. */
+internal sealed interface LinkAction {
+    data class Browse(val url: String) : LinkAction
+    /** A file, relative to the task's worktree or absolute: opened in the editor. */
+    data class OpenFile(val path: String) : LinkAction
+    /** Any other scheme could launch something through the OS, and the link text can hide where it goes. */
+    data class Confirm(val url: String) : LinkAction
+    data object Nothing : LinkAction
+}
+
 /**
- * Links in agent output open in the browser. Any other kind (`file:`, an app's own scheme) could launch something
- * through the OS, and the link text can hide where it goes: ask first, showing the real target.
+ * Web and mail links open in the browser; links without a scheme (`src/Foo.kt`, as agents write them) and `file:`
+ * links open in the editor; anything else is shown, with its real target, before it opens.
  */
-private fun openLink(url: String) {
-    val scheme = url.substringBefore(':', "").lowercase()
-    if (scheme in setOf("http", "https", "mailto") ||
-        com.intellij.openapi.ui.Messages.showYesNoDialog(
-            "The agent's link opens:\n\n$url\n\nOpen it?", "Open Link?", com.intellij.openapi.ui.Messages.getWarningIcon(),
-        ) == com.intellij.openapi.ui.Messages.YES
-    ) BrowserUtil.browse(url)
+internal fun linkAction(url: String): LinkAction {
+    // Two letters at least: `C:\…` is a Windows path, not a scheme.
+    val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]+):").find(url)?.groupValues?.get(1)?.lowercase()
+    return when (scheme) {
+        null -> {
+            val path = url.substringBefore('#').substringBefore('?').let { runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), Charsets.UTF_8) }.getOrDefault(it) }
+            if (path.isBlank()) LinkAction.Nothing else LinkAction.OpenFile(path)
+        }
+        "http", "https", "mailto" -> LinkAction.Browse(url)
+        "file" -> runCatching { Path.of(java.net.URI(url)).toString() }.getOrNull()?.let { LinkAction.OpenFile(it) } ?: LinkAction.Confirm(url)
+        else -> LinkAction.Confirm(url)
+    }
+}
+
+private fun openLink(url: String, onOpenPath: (String) -> Unit) {
+    when (val action = linkAction(url)) {
+        is LinkAction.Browse -> BrowserUtil.browse(action.url)
+        is LinkAction.OpenFile -> onOpenPath(action.path)
+        is LinkAction.Confirm -> if (com.intellij.openapi.ui.Messages.showYesNoDialog(
+                "The agent's link opens:\n\n${action.url}\n\nOpen it?", "Open Link?", com.intellij.openapi.ui.Messages.getWarningIcon(),
+            ) == com.intellij.openapi.ui.Messages.YES) BrowserUtil.browse(action.url)
+        LinkAction.Nothing -> {}
+    }
 }
 
 @Composable
-private fun AssistantMessage(m: ChatItem.AssistantMsg) {
+private fun AssistantMessage(m: ChatItem.AssistantMsg, onOpenPath: (String) -> Unit) {
     Markdown(
         m.markdown,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         selectable = true,
-        onUrlClick = ::openLink,
+        onUrlClick = { openLink(it, onOpenPath) },
     )
 }
 
@@ -309,7 +353,4 @@ private fun kindLabel(kind: String) = when (kind) {
     "execute" -> "Run"; "setup" -> "Setup"; "think" -> "Think"; "fetch" -> "Fetch"; "switch_mode" -> "Mode"; else -> "Tool"
 }
 
-fun formatDuration(ms: Long): String {
-    val s = ms / 1000
-    return if (s < 60) "${s}s" else "${s / 60}m ${s % 60}s"
-}
+fun formatDuration(ms: Long): String = io.github.mlehmoine.wrangler.ui.TaskDetails.elapsed(ms)

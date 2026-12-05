@@ -140,14 +140,18 @@ class TaskService internal constructor(private val ctx: RepoContext) {
             ops.fetchBaseIfRemote(repo, req.baseBranch)
             if (!ops.hasCommits(repo))
                 throw IllegalStateException("This repository has no commits yet, so there is nothing to branch from. Make a first commit, then try again.")
-            val startPoint = if (req.createBranch) req.baseBranch else req.branch
+            // "Use existing branch" for one that exists only on a remote: a local branch tracking it.
+            val remote = if (req.createBranch || ops.hasLocalBranch(repo, req.branch)) null
+                else ops.remoteBranches(repo).firstOrNull { it.substringAfter('/') == req.branch }
+            val startPoint = remote ?: if (req.createBranch) req.baseBranch else req.branch
             if (!ops.resolvesToCommit(repo, startPoint))
                 throw IllegalStateException(
                     if (req.createBranch) "Base branch “${req.baseBranch}” doesn't exist. Choose another base under Options."
                     else "Branch “${req.branch}” doesn't exist."
                 )
             Files.createDirectories(req.worktreePath.parent)
-            ops.addWorktree(repo, req.worktreePath, req.branch, req.baseBranch, req.createBranch)
+            if (remote != null) ops.addWorktree(repo, req.worktreePath, req.branch, remote, createBranch = true, track = true)
+            else ops.addWorktree(repo, req.worktreePath, req.branch, req.baseBranch, req.createBranch)
             LocalFileSystem.getInstance().refreshAndFindFileByNioFile(req.worktreePath.parent)
         }
 
@@ -171,6 +175,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
         }
         mutate {
             if (isMain) check(state.tasks.none { it.mainCheckout && !it.archived }) { "Another task is using the main checkout" }
+            if (existing != null) check(!tracks(existing.path)) { "${existing.path} is already a task." }
             if (!isMain) task.taskNumber = nextTaskNumber()
             state.tasks += task
             state.lastFolderId = req.folderId
@@ -187,8 +192,24 @@ class TaskService internal constructor(private val ctx: RepoContext) {
         }
     }
 
+    /** Marks setup as running unless it already is; false if it is (one setup per worktree at a time). */
+    fun claimSetup(id: String): Boolean {
+        var claimed = false
+        mutate {
+            // Not while the task is being removed: the script would run in a worktree being deleted.
+            if (id in removing) return@mutate
+            state.tasks.firstOrNull { it.id == id && it.setup != SetupState.RUNNING }?.let {
+                it.setup = SetupState.RUNNING
+                it.lastUpdated = System.currentTimeMillis()
+                claimed = true
+            }
+        }
+        return claimed
+    }
+
+    /** Ignored for a task that's gone (a late update after its removal). */
     fun setAgentStatus(taskId: String, status: AgentStatus) {
-        _model.update { it.copy(agents = it.agents + (taskId to status)) }
+        _model.update { if (it.task(taskId) == null) it else it.copy(agents = it.agents + (taskId to status)) }
     }
 
     /** Opening/focusing a task's chat marks it read ("Done, unread" → "Idle"). */
@@ -196,11 +217,33 @@ class TaskService internal constructor(private val ctx: RepoContext) {
 
     fun rename(id: String, newName: String) = updateTask(id) { name = newName.trim() }
 
-    fun setArchived(id: String, archived: Boolean) = updateTask(id) {
-        this.archived = archived
+    /** Unarchiving a main-checkout task fails while another task holds the main checkout (DESIGN §3.8). */
+    fun setArchived(id: String, archived: Boolean) = mutate {
+        val task = state.tasks.firstOrNull { it.id == id } ?: return@mutate
+        if (!archived && task.mainCheckout)
+            check(state.tasks.none { it.id != id && it.mainCheckout && !it.archived }) { "Another task is using the main checkout." }
+        task.archived = archived
+        task.lastUpdated = System.currentTimeMillis()
     }
 
-    fun forgetTask(id: String) = mutate { state.tasks.removeAll { it.id == id } }
+    fun forgetTask(id: String) {
+        mutate { state.tasks.removeAll { it.id == id } }
+        _model.update { it.copy(agents = it.agents - id) }
+    }
+
+    /** Tasks being removed: no agent starts or takes a prompt in them meanwhile ([beginRemoval] … [endRemoval]). */
+    private val removing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** False when the task is already being removed. */
+    fun beginRemoval(id: String): Boolean = synchronized(state) { removing.add(id) }
+
+    /**
+     * Read under the lock [claimSetup] holds: after [beginRemoval], either this sees setup running, or setup can't
+     * start. The published model may lag behind by a moment.
+     */
+    fun isSetupRunning(id: String): Boolean = synchronized(state) { state.tasks.firstOrNull { it.id == id }?.setup == SetupState.RUNNING }
+    fun endRemoval(id: String) { removing.remove(id) }
+    fun isRemoving(id: String): Boolean = id in removing
 
     /** Adopts a worktree created outside Wrangler (DESIGN §3.4). Never moves it. */
     suspend fun adopt(wt: WorktreeInfo): TaskRecord {
@@ -218,7 +261,10 @@ class TaskService internal constructor(private val ctx: RepoContext) {
             lastUpdated = System.currentTimeMillis()
             lastRead = lastUpdated
         }
-        mutate { task.taskNumber = nextTaskNumber(); state.tasks += task }
+        mutate {
+            check(!tracks(wt.path)) { "${wt.path} is already a task." }
+            task.taskNumber = nextTaskNumber(); state.tasks += task
+        }
         refreshGit()
         return task
     }
@@ -302,7 +348,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
                 }
                 if (wt?.locked == true) warnings += "Worktree is locked" + (wt.lockedReason?.let { ": $it" } ?: "")
                 if (wt?.prunable == true) warnings += "Worktree is prunable"
-                if (wt != null && wt.branch != task.branch) {
+                if (wt != null && wt.branch.orEmpty() != task.branch) {
                     warnings += if (wt.branch == null) "HEAD is detached (expected ${task.branch})"
                     else "Branch changed: ${task.branch} → ${wt.branch}"
                 }
@@ -330,6 +376,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
     }
 
     /** Merges [other]'s tasks into this repository's state (see [WranglerState.mergeFrom]). Returns true if any were added. */
+    @org.jetbrains.annotations.TestOnly
     fun importTasks(other: WranglerState): Boolean {
         var added = 0
         mutate { added = state.mergeFrom(other) }
@@ -339,6 +386,9 @@ class TaskService internal constructor(private val ctx: RepoContext) {
     // ---- Internals -----------------------------------------------------------------------
 
     /** Call with the state lock held. */
+    private fun tracks(path: String) = state.tasks.any { normalize(it.worktreePath) == normalize(path) }
+
+    /** Call with the state lock held. */
     private fun nextTaskNumber() = TaskNumbers.next(state.tasks.filter { !it.mainCheckout }.map { it.taskNumber })
 
     private fun mutate(block: () -> Unit) {
@@ -346,11 +396,11 @@ class TaskService internal constructor(private val ctx: RepoContext) {
         publish()
     }
 
-    private fun publish() {
-        val snapshot = synchronized(state) {
-            state.tasks.map { it.copy() } to state.folders.map { it.copy() }
-        }
-        _model.update { it.copy(tasks = snapshot.first, folders = snapshot.second) }
+    /** Under the lock, so an older snapshot can't be published over a newer one. */
+    private fun publish() = synchronized(state) {
+        val tasks = state.tasks.map { it.copy() }
+        val folders = state.folders.map { it.copy() }
+        _model.update { it.copy(tasks = tasks, folders = folders) }
     }
 
     private fun normalize(p: String): String = RepoLocator.norm(p)

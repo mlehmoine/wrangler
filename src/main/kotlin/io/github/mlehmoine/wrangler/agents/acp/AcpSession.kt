@@ -4,7 +4,7 @@ import io.github.mlehmoine.wrangler.agents.AgentEvent
 import io.github.mlehmoine.wrangler.agents.AgentSession
 import io.github.mlehmoine.wrangler.agents.ClientFileOps
 import io.github.mlehmoine.wrangler.agents.EndReason
-import io.github.mlehmoine.wrangler.agents.acp.AcpUpdates.str
+import io.github.mlehmoine.wrangler.agents.JsonFields.str
 import io.github.mlehmoine.wrangler.util.Processes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +49,7 @@ class AcpSession private constructor(
     /** Resuming a session Wrangler has no log of (taken over from the terminal): show its history as it replays. */
     private val replayHistory: Boolean = false,
 ) : AgentSession {
+    override val pid: Long? get() = process?.pid()
     private val channel = Channel<AgentEvent>(Channel.UNLIMITED)
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
 
@@ -60,6 +61,12 @@ class AcpSession private constructor(
 
     private val permissions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     private val stderrTail = ArrayDeque<String>()
+
+    /** The last lines of stderr (and of stdout that wasn't JSON-RPC), for the message when the agent fails. */
+    private fun addTail(line: String) = synchronized(stderrTail) {
+        stderrTail.addLast(line)
+        while (stderrTail.size > 20) stderrTail.removeFirst()
+    }
     @Volatile private var stopping = false
     @Volatile private var suppressUpdates = false
     private val ended = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -174,7 +181,7 @@ class AcpSession private constructor(
 
     /** `session/cancel`; outstanding permission requests must be answered "cancelled". */
     override suspend fun interrupt() {
-        rpc.notify("session/cancel", buildJsonObject { put("sessionId", sessionId) })
+        withContext(Dispatchers.IO) { rpc.notify("session/cancel", buildJsonObject { put("sessionId", sessionId) }) }
         permissions.keys.toList().forEach { answerPermission(it, null) }
     }
 
@@ -183,9 +190,16 @@ class AcpSession private constructor(
         if (stopping) return
         stopping = true
         permissions.keys.toList().forEach { answerPermission(it, null) }
-        rpc.close()
-        if (process != null) withContext(Dispatchers.IO) {
+        if (process == null) rpc.close()
+        else withContext(Dispatchers.IO) {
+            // Children (MCP servers, a shell) as they are now: they outlive the agent otherwise.
+            val tree = process.toHandle().descendants().toList()
+            // Closing stdin waits for a write in progress, which a hung agent may never let finish: not on this
+            // coroutine, which must get to the kill below. Killing it ends that write.
+            scope.launch(Dispatchers.IO) { rpc.close() }
             if (!process.waitFor(3, TimeUnit.SECONDS)) Processes.killTree(process)
+            // What it left running gets the chance to shut down (an MCP server flushing its state), then is killed.
+            Processes.forceAfter(tree.filter { it.isAlive }.onEach { it.destroy() }, graceMs = 1_000)
         }
         end(AgentEvent.SessionEnded(EndReason.STOPPED))
     }
@@ -202,7 +216,11 @@ class AcpSession private constructor(
         permissions.keys.toList().forEach { permissions.remove(it)?.complete(null) }
         if (stopping) return
         scope.launch(Dispatchers.IO) {
-            val code = process?.let { runInterruptible { it.waitFor() } }
+            // Its output ended (or was unreadable) but it may still be running: give it a moment, then stop it.
+            val code = process?.let {
+                if (!runInterruptible { it.waitFor(5, TimeUnit.SECONDS) }) Processes.killTree(it)
+                runInterruptible { it.waitFor() }
+            }
             val tail = synchronized(stderrTail) { stderrTail.joinToString("\n") }
             end(
                 if (code == 0 || process == null) AgentEvent.SessionEnded(EndReason.EXITED, code)
@@ -277,17 +295,25 @@ class AcpSession private constructor(
         emitConfigOptions(result["configOptions"])
     }
 
+    private var announced: String? = null
+
+    /** Once per session: a sign-in runs [reattach] a second time. */
+    private fun announce(id: String) {
+        if (announced == id) return
+        announced = id
+        emit(AgentEvent.SessionStarted(id, agentId, resumed = true))
+    }
+
     /** Prefers `session/resume` (no replay; we have our own log), else `session/load` with replay suppressed. */
     private suspend fun reattach(id: String) {
         sessionId = id
         val caps = agentCapabilities["sessionCapabilities"] as? JsonObject
         val params = buildJsonObject { put("sessionId", id); sessionParams().forEach { (k, v) -> put(k, v) } }
         val canLoad = (agentCapabilities["loadSession"] as? JsonPrimitive)?.content == "true"
-        var started = false
         val result = when {
             replayHistory && canLoad -> {
                 // Started first, so the chat files the replayed history under this session (and logs it).
-                emit(AgentEvent.SessionStarted(id, agentId, resumed = true)); started = true
+                announce(id)
                 rpc.request("session/load", params)
             }
             caps?.containsKey("resume") == true -> rpc.request("session/resume", params)
@@ -297,7 +323,7 @@ class AcpSession private constructor(
             }
             else -> throw RpcException(-32601, "Agent can't resume sessions")
         }
-        if (!started) emit(AgentEvent.SessionStarted(id, agentId, resumed = true))
+        announce(id)
         (result as? JsonObject)?.let { AcpUpdates.modes(it) }?.let(::emit)
         emitConfigOptions((result as? JsonObject)?.get("configOptions"))
     }
@@ -350,19 +376,15 @@ class AcpSession private constructor(
                 // Ask everything to stop right here (the IDE may be exiting); only the wait and the force-kill go to
                 // the background, so the thread closing the window doesn't block.
                 if (process.isAlive) {
-                    process.toHandle().descendants().forEach { it.destroy() }
-                    process.destroy()
-                    com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { Processes.killTree(process) }
+                    val tree = Processes.signal(process)
+                    com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { Processes.finish(process, tree) }
                 }
             }
             process.onExit().thenRun { onScopeEnd?.dispose() }
             scope.launch(Dispatchers.IO) {
                 process.errorStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        synchronized(session.stderrTail) {
-                            session.stderrTail.addLast(line)
-                            while (session.stderrTail.size > 20) session.stderrTail.removeFirst()
-                        }
+                        session.addTail(line)
                     }
                 }
             }
@@ -391,7 +413,7 @@ class AcpSession private constructor(
             input, output, scope,
             onRequest = ::onRequest,
             onNotification = { m, p -> onNotification(m, p) },
-            onMalformed = { line -> synchronized(stderrTail) { stderrTail.addLast("malformed: ${line.take(200)}") } },
+            onMalformed = { line -> addTail("malformed: ${line.take(200)}") },
             onClosed = ::onClosed,
         )
         rpc.start()

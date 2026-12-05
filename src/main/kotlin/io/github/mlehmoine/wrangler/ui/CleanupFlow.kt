@@ -2,7 +2,6 @@ package io.github.mlehmoine.wrangler.ui
 
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
-import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
@@ -15,10 +14,8 @@ import io.github.mlehmoine.wrangler.setup.SetupService
 import io.github.mlehmoine.wrangler.tasks.TaskRecord
 import io.github.mlehmoine.wrangler.tasks.TaskRemover
 import io.github.mlehmoine.wrangler.tasks.TaskService
-import io.github.mlehmoine.wrangler.ui.chat.ChatFiles
-import kotlinx.coroutines.Dispatchers
+import io.github.mlehmoine.wrangler.ui.RemoveTaskFlow.Companion.ui
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import javax.swing.JComponent
 
 /**
@@ -37,8 +34,8 @@ class CleanupFlow(private val project: Project) {
         val remover = TaskRemover(repo, service.ops)
         val candidates = withBackgroundProgress(project, "Looking for merged tasks") {
             service.model.value.tasks
-                .filter { it.worktreePath.isNotBlank() && !it.mainCheckout && !sessions.status(it.id).running }
-                .filter { eligible(runCatching { remover.check(it) }.getOrNull()) }
+                .filter { it.worktreePath.isNotBlank() && !it.mainCheckout && !sessions.status(it.id).running && RemoveTaskFlow.blocker(project, it) == null }
+                .filter { eligible(runCatching { remover.check(it) }.getOrNull(), runCatching { service.ops.branchMoved(repo, it.branch) }.getOrDefault(false)) }
         }
         if (candidates.isEmpty()) {
             ui { Messages.showInfoMessage(project, "No task is ready to clean up. Cleanup only removes tasks whose worktree is clean, " +
@@ -55,13 +52,24 @@ class CleanupFlow(private val project: Project) {
         withBackgroundProgress(project, "Removing merged tasks") {
             for (task in chosen) {
                 // Re-checked: the agent may have started, or files changed, while the dialog was open.
-                if (sessions.status(task.id).running) { skipped += "${task.name}: its agent is running"; continue }
-                when (val result = remover.remove(task, dialog.deleteBranches, null) { setup.runTeardown(task) }) {
-                    TaskRemover.Result.Removed -> { forget(task); removed += task.name }
-                    is TaskRemover.Result.BranchKept -> { forget(task); removed += task.name; skipped += "${task.name}: branch kept (${result.message})" }
-                    is TaskRemover.Result.TeardownFailed -> skipped += "${task.name}: the teardown script ${result.reason}"
-                    is TaskRemover.Result.GitRefused -> skipped += "${task.name}: ${result.message}"
-                }
+                // Marked first, so no agent starts once the checks below have passed.
+                if (!service.beginRemoval(task.id)) { skipped += "${task.name}: already being removed"; continue }
+                try {
+                    if (sessions.status(task.id).running) { skipped += "${task.name}: its agent is running"; continue }
+                    RemoveTaskFlow.blocker(project, task)?.let { skipped += it; continue }
+                    // Waits for a start that was under way when the task was marked (it got past the mark's check).
+                    sessions.stopNow(task.id)
+                    // Forgotten before the mark is cleared: nothing may start in a worktree that's gone.
+                    when (val result = remover.remove(task, dialog.deleteBranches, null) { setup.runTeardown(task) }) {
+                        TaskRemover.Result.Removed -> { RemoveTaskFlow.forget(project, task); removed += task.name }
+                        is TaskRemover.Result.BranchKept -> { RemoveTaskFlow.forget(project, task); removed += task.name; skipped += "${task.name}: branch kept (${result.message})" }
+                        is TaskRemover.Result.TeardownFailed -> skipped += "${task.name}: the teardown script ${result.reason}"
+                        is TaskRemover.Result.GitRefused -> skipped += "${task.name}: ${result.message}"
+                        is TaskRemover.Result.Changed -> skipped += "${task.name}: ${result.message}"
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { skipped += "${task.name}: ${e.message}" }
+                finally { service.endRemoval(task.id) }
             }
         }
         service.refreshGit()
@@ -75,11 +83,6 @@ class CleanupFlow(private val project: Project) {
             .createNotification("Clean up merged tasks", StringUtil.escapeXmlEntities(text).replace("\n", "<br>"),
                 if (skipped.isEmpty()) NotificationType.INFORMATION else NotificationType.WARNING)
             .notify(project)
-    }
-
-    private suspend fun forget(task: TaskRecord) {
-        ui { ChatFiles.closeEverywhere(task.id) }
-        service.forgetTask(task.id)
     }
 
     private inner class ConfirmDialog(private val tasks: List<TaskRecord>) : DialogWrapper(project) {
@@ -102,10 +105,13 @@ class CleanupFlow(private val project: Project) {
         }
     }
 
-    private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
 
     companion object {
-        /** Clean and merged: what [TaskRemover.check] says about a worktree that cleanup may take. */
-        fun eligible(check: TaskRemover.Check?): Boolean = check is TaskRemover.Check.Clean && check.canDeleteBranch
+        /**
+         * Clean and merged, and the branch was committed on ([branchMoved]): a branch nobody committed on is "merged"
+         * into its base too, but it's a task that hasn't started, not finished work.
+         */
+        fun eligible(check: TaskRemover.Check?, branchMoved: Boolean): Boolean =
+            branchMoved && check is TaskRemover.Check.Clean && check.canDeleteBranch
     }
 }

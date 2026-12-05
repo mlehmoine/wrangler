@@ -28,7 +28,6 @@ import io.github.mlehmoine.wrangler.agents.SessionMode
 import io.github.mlehmoine.wrangler.agents.SessionModes
 import io.github.mlehmoine.wrangler.agents.SessionModel
 import io.github.mlehmoine.wrangler.agents.SessionState
-import io.github.mlehmoine.wrangler.tasks.WranglerModel
 import io.github.mlehmoine.wrangler.tasks.TaskRecord
 import io.github.mlehmoine.wrangler.tasks.TaskService
 import kotlinx.coroutines.CoroutineScope
@@ -180,10 +179,11 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             override fun documentChanged(event: DocumentEvent) = updateButtons(chatState.value)
         }, this)
 
-        @OptIn(FlowPreview::class)
         java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner", focusWatcher)
+        @OptIn(FlowPreview::class)
         scope.launch { chat.state.sample(33).collect { s -> chatState.value = s; updateFromChat(s) } }
-        scope.launch { tasks.model.map { it.task(taskId) to it }.distinctUntilChanged().collect { (t, m) -> updateHeader(t, m) } }
+        // Only this task's record: other tasks' refreshes don't concern the header.
+        scope.launch { tasks.model.map { it.task(taskId) }.distinctUntilChanged().collect { updateHeader(it) } }
         updateFromChat(chat.state.value)
     }
 
@@ -217,40 +217,33 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     private fun updateModes(s: ChatState) {
         updatingModes = true
         try {
-            val modes = sessions.availableModes(taskId, s)
-            val current = (0 until modeCombo.itemCount).map { modeCombo.getItemAt(it) }
-            if (current != modes) { modeCombo.removeAllItems(); modes.forEach(modeCombo::addItem) }
-            val selectedId = if (s.session.running && s.currentMode != null) s.currentMode else sessions.preferredMode(taskId)
-            modeCombo.selectedItem = modes.firstOrNull { it.id == selectedId }
-            modeCombo.isEnabled = true
-            modeCombo.isVisible = modes.isNotEmpty()
-            modeCombo.toolTipText = if (s.session.running) "Agent permission mode" else "Permission mode the agent starts in"
+            val running = s.session.running
+            sync(modeCombo, sessions.availableModes(taskId, s),
+                if (running && s.currentMode != null) s.currentMode else sessions.preferredMode(taskId)) { it.id }
+            modeCombo.toolTipText = if (running) "Agent permission mode" else "Permission mode the agent starts in"
 
-            val models = sessions.availableModels(taskId, s)
-            val shownModels = (0 until modelCombo.itemCount).map { modelCombo.getItemAt(it) }
-            if (shownModels != models) { modelCombo.removeAllItems(); models.forEach(modelCombo::addItem) }
-            val modelId = if (s.session.running && s.currentModel != null) s.currentModel
-                else sessions.preferredModel(taskId) ?: "default"
-            val selected = models.firstOrNull { it.id == modelId }
-            modelCombo.selectedItem = selected
-            modelCombo.isVisible = models.isNotEmpty()
+            val model = sync(modelCombo, sessions.availableModels(taskId, s),
+                if (running && s.currentModel != null) s.currentModel else sessions.preferredModel(taskId) ?: "default") { it.id }
             modelCombo.toolTipText = listOfNotNull(
-                if (s.session.running) "Model" else "Model the agent starts with",
-                selected?.description?.takeIf { selected.id != "default" },
+                if (running) "Model" else "Model the agent starts with",
+                model?.description?.takeIf { model.id != "default" },
             ).joinToString(": ")
 
-            val efforts = sessions.availableEfforts(taskId, s)
-            val shownEfforts = (0 until effortCombo.itemCount).map { effortCombo.getItemAt(it) }
-            if (shownEfforts != efforts) { effortCombo.removeAllItems(); efforts.forEach(effortCombo::addItem) }
-            val effortId = if (s.session.running && s.currentEffort != null) s.currentEffort
-                else sessions.preferredEffort(taskId) ?: "default"
-            effortCombo.selectedItem = efforts.firstOrNull { it.id == effortId }
-            effortCombo.isVisible = efforts.isNotEmpty()
-            effortCombo.toolTipText = if (s.session.running) "Effort (thinking) level for this model"
-                else "Effort level the agent starts with"
+            sync(effortCombo, sessions.availableEfforts(taskId, s),
+                if (running && s.currentEffort != null) s.currentEffort else sessions.preferredEffort(taskId) ?: "default") { it.id }
+            effortCombo.toolTipText = if (running) "Effort (thinking) level for this model" else "Effort level the agent starts with"
         } finally {
             updatingModes = false
         }
+    }
+
+    /** Shows [items] in [combo] (refilled only when they changed), selects the one with [selectedId], hides it when empty. */
+    private fun <T> sync(combo: ComboBox<T>, items: List<T>, selectedId: String?, id: (T) -> String): T? {
+        if ((0 until combo.itemCount).map { combo.getItemAt(it) } != items) { combo.removeAllItems(); items.forEach(combo::addItem) }
+        val selected = items.firstOrNull { id(it) == selectedId }
+        combo.selectedItem = selected
+        combo.isVisible = items.isNotEmpty()
+        return selected
     }
 
     /** Whether you can see this chat: its tab is showing in the IDE window you're using. */
@@ -272,6 +265,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
                 if (inView()) markReadIfUnread()
             }
         }
+        val sessionChanged = lastSession != s.session
         lastSession = s.session
         updateModes(s)
         agentCombo.isEnabled = !s.session.running
@@ -295,7 +289,8 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         } + (s.usage?.let { "  ·  ${"%,d".format(it.usedTokens)} tokens" + (it.cost?.let { c -> " · $c" } ?: "") } ?: "")
         statusLabel.foreground = if (s.session is SessionState.AwaitingPermission) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getLabelForeground()
         updateButtons(s)
-        ChatFiles.getInstance(project).updatePresentation(taskId)
+        // The tab's title and icon follow the session's state; not every streamed token.
+        if (sessionChanged) ChatFiles.getInstance(project).updatePresentation(taskId)
     }
 
     private fun updateButtons(s: ChatState) {
@@ -303,15 +298,16 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         stopButton.isEnabled = s.session is SessionState.Working || s.session is SessionState.AwaitingPermission
     }
 
-    private fun updateHeader(t: TaskRecord?, model: WranglerModel) {
+    private fun updateHeader(t: TaskRecord?) {
         if (t == null) { title.text = "Task removed"; return }
         updateModes(chatState.value)
-        title.text = t.name + if (t.mainCheckout) "  (main checkout)" else ""
+        // Names and branches are text, never HTML (a label renders "<html>…" as HTML).
+        title.text = io.github.mlehmoine.wrangler.ui.Html.plain(t.name + if (t.mainCheckout) "  (main checkout)" else "")
         val parts = mutableListOf(t.branch.ifEmpty { "(detached)" })
         t.ticketId?.let { parts += it }
         t.info.forEach { (k, v) -> parts += "$k=$v" }
         chatState.value.title?.let { parts += "“$it”" }
-        subtitle.text = parts.joinToString("  ·  ")
+        subtitle.text = io.github.mlehmoine.wrangler.ui.Html.plain(parts.joinToString("  ·  "))
         subtitle.toolTipText = t.worktreePath
         ChatFiles.getInstance(project).updatePresentation(taskId)
     }

@@ -40,6 +40,10 @@ class SetupService internal constructor(private val ctx: RepoContext) {
      *   reported, including why it didn't run. Otherwise only failures are.
      */
     suspend fun runSetup(task: TaskRecord, explicit: Boolean = false): Boolean {
+        if (tasks.isRemoving(task.id)) {
+            if (explicit) notify(task, "Setup didn't run: “${task.name}” is being removed.", NotificationType.INFORMATION)
+            return false
+        }
         if (task.mainCheckout) {
             if (explicit) notify(task, "“${task.name}” works in the main checkout, which has no setup step.", NotificationType.INFORMATION)
             return true
@@ -50,14 +54,16 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         }
         val config = tasks.config(repo)
         val command = tasks.setupCommand(config) ?: run {
-            tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
-            if (explicit) notify(task, "Setup didn't run for “${task.name}”: " + whyNoScript(repo))
+            tasks.updateTask(task.id, touch = false) { if (setup != SetupState.RUNNING) setup = SetupState.SKIPPED }
+            // An invalid .wrangler.json is always reported: otherwise the agent starts in a worktree that was never set up.
+            val invalid = configError(repo)
+            if (explicit || invalid != null) notify(task, "Setup didn't run for “${task.name}”: " + (invalid ?: whyNoScript(repo)))
             return true
         }
         when (val permission = permission(command, task, repo, config)) {
             Permission.ALLOWED -> {}
             else -> {
-                tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
+                tasks.updateTask(task.id, touch = false) { if (setup != SetupState.RUNNING) setup = SetupState.SKIPPED }
                 if (explicit) notify(task, "Setup didn't run for “${task.name}”: " + when (permission) {
                     Permission.UNTRUSTED -> "the project isn't trusted, and Wrangler runs repository scripts only in trusted projects."
                     else -> "you chose not to run ${command.argv.joinToString(" ")}."
@@ -65,7 +71,10 @@ class SetupService internal constructor(private val ctx: RepoContext) {
                 return true
             }
         }
-        tasks.updateTask(task.id) { setup = SetupState.RUNNING }
+        if (!tasks.claimSetup(task.id)) {
+            if (explicit && tasks.model.value.task(task.id) != null && !tasks.isRemoving(task.id)) notify(task, "Setup is already running for “${task.name}”.", NotificationType.INFORMATION)
+            return false
+        }
         val result = try {
             run(task, command, ScriptContext.Event.SETUP, repo)
         } catch (e: Throwable) {
@@ -86,6 +95,13 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         return result.success
     }
 
+    /** Why `.wrangler.json` in the main checkout can't be read; null when it's fine or there's none. */
+    private fun configError(repo: Path): String? {
+        val file = WranglerConfig.file(repo) ?: return null
+        val error = runCatching { WranglerConfig.load(repo) }.exceptionOrNull() ?: return null
+        return "${file.fileName} in the main checkout is invalid: ${error.message}"
+    }
+
     /**
      * Why no setup script is configured. `.wrangler.json` is read from the main checkout, so it disappears when the main
      * checkout switches to a branch that doesn't have it, which is easy to miss.
@@ -97,9 +113,7 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             return "no ${WranglerConfig.FILE_NAME} in the main checkout ($repo" + (branch?.let { ", on branch $it" } ?: "") + "). " +
                 "Wrangler reads the setup script from the main checkout, so the branch checked out there must contain ${WranglerConfig.FILE_NAME}."
         }
-        val error = runCatching { WranglerConfig.load(repo) }.exceptionOrNull()
-        if (error != null) return "${file.fileName} in the main checkout is invalid: ${error.message}"
-        return "${file.fileName} in the main checkout has no \"worktree\": { \"setup\": … } entry."
+        return configError(repo) ?: "${file.fileName} in the main checkout has no \"worktree\": { \"setup\": … } entry."
     }
 
     /**
@@ -110,7 +124,7 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         if (task.mainCheckout || task.setup !in setOf(SetupState.OK, SetupState.FAILED)) return null
         val repo = tasks.repoRoot() ?: return "didn't run: Wrangler couldn't find the repository"
         val config = tasks.config(repo)
-        val command = tasks.teardownCommand(config) ?: return null
+        val command = tasks.teardownCommand(config) ?: return configError(repo)?.let { "didn't run: $it" }
         when (permission(command, task, repo, config)) {
             Permission.ALLOWED -> {}
             Permission.UNTRUSTED -> return "didn't run: the project isn't trusted"
@@ -159,7 +173,8 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             coroutineScope {
                 val follow = chat?.let { launch(Dispatchers.IO) { while (true) { show(ToolStatus.IN_PROGRESS); delay(FOLLOW_MS) } } }
                 try {
-                    ScriptRunner(repo).run(command, script, log).also { appendLog(log, "\n[exit ${it.exitCode}]\n") }
+                    runCancellable(task, event) { ScriptRunner(repo).run(command, script, log) }
+                        .also { appendLog(log, if (it.cancelled) "\n[cancelled]\n" else "\n[exit ${it.exitCode}]\n") }
                 } catch (e: java.io.IOException) {
                     appendLog(log, "\nFailed to start: ${e.message}\n")
                     ScriptResult(null, emptyMap())
@@ -173,6 +188,23 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         }
         show(if (result.success) ToolStatus.COMPLETED else ToolStatus.FAILED)
         return result
+    }
+
+    /**
+     * Setup runs under a background progress the user can cancel: a script that never ends (one that starts a server
+     * in the foreground) would otherwise hold the task in "Setting up" until the IDE restarts. Cancelling kills the
+     * script's processes ([ScriptRunner]). Teardown already runs under the removal's progress.
+     */
+    private suspend fun runCancellable(task: TaskRecord, event: ScriptContext.Event, block: suspend () -> ScriptResult): ScriptResult {
+        val project = ctx.projectFor(task.worktreePath)
+        if (event != ScriptContext.Event.SETUP || project == null) return block()
+        return try {
+            com.intellij.platform.ide.progress.withBackgroundProgress(project, "Setting up “${task.name}”", cancellable = true) { block() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Still active: only the progress was cancelled, by the user. Otherwise this coroutine itself is.
+            if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) throw e
+            ScriptResult(null, emptyMap(), cancelled = true)
+        }
     }
 
     private fun appendLog(log: Path, text: String) =
@@ -210,7 +242,11 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         return Path.of(ScriptRunner.resolveExecutable(repo, exe)).takeIf { !Files.exists(it) }
     }
 
-    private fun describe(r: ScriptResult) = if (r.exitCode == null) "could not start" else "failed (exit ${r.exitCode})"
+    private fun describe(r: ScriptResult) = when {
+        r.cancelled -> "was cancelled"
+        r.exitCode == null -> "could not start"
+        else -> "failed (exit ${r.exitCode})"
+    }
 
     private fun notify(task: TaskRecord, text: String, type: NotificationType = NotificationType.WARNING) {
         NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
@@ -237,15 +273,9 @@ class SetupService internal constructor(private val ctx: RepoContext) {
 
         /** The first line (the command) and the last [CARD_TAIL] bytes. */
         internal fun readTail(log: Path, max: Int = CARD_TAIL): String = runCatching {
-            java.io.RandomAccessFile(log.toFile(), "r").use { f ->
-                if (f.length() <= max) return@use Files.readString(log)
-                val first = Files.newBufferedReader(log).use { it.readLine() }.orEmpty()
-                f.seek(f.length() - max)
-                val bytes = ByteArray(max).also { f.readFully(it) }
-                // Start at a whole line: never half a UTF-8 character.
-                val tail = String(bytes, Charsets.UTF_8).substringAfter('\n')
-                "$first\n…\n$tail"
-            }
+            if (Files.size(log) <= max) return@runCatching io.github.mlehmoine.wrangler.util.TextFiles.read(log)
+            // The command line, then the end, from a whole line: never half a UTF-8 character.
+            io.github.mlehmoine.wrangler.util.TextFiles.firstLine(log) + "\n…\n" + io.github.mlehmoine.wrangler.util.TextFiles.tail(log, max.toLong())
         }.getOrDefault("")
 
         /**
@@ -260,11 +290,12 @@ class SetupService internal constructor(private val ctx: RepoContext) {
                 val base = if (i == 0) repo else worktree
                 val file = runCatching { base.resolve(arg).normalize() }.getOrNull()?.takeIf { Files.isRegularFile(it) }
                     ?: return@mapIndexedNotNull null
-                val digest = runCatching { java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)) }.getOrNull()
+                val digest = runCatching { io.github.mlehmoine.wrangler.util.Hashes.sha256(file) }.getOrNull()
                     ?: return@mapIndexedNotNull null
-                "sha256($i):" + digest.joinToString("") { "%02x".format(it) }
+                "sha256($i):$digest"
             }
-            return (command.argv + hashes).joinToString("\u0000")
+            // Its own prefix: approvals of `.mcp.json` files are kept in the same set ("mcp\u0000…").
+            return (listOf("script") + command.argv + hashes).joinToString("\u0000")
         }
 
         fun getInstance(project: Project): SetupService = WranglerProject.getInstance(project).context.setup

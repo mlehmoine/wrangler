@@ -1,5 +1,7 @@
 package io.github.mlehmoine.wrangler.agents.acp
 
+import io.github.mlehmoine.wrangler.agents.JsonFields.str
+
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringList
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringMap
 import io.github.mlehmoine.wrangler.agents.AgentEvent
@@ -198,8 +200,6 @@ object AcpUpdates {
     private fun planEntries(e: JsonElement?): List<PlanItem> = (e as? JsonArray).orEmpty().mapNotNull { x ->
         (x as? JsonObject)?.let { PlanItem(it.str("content").orEmpty(), it.str("status") ?: "pending") }
     }
-
-    fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
 
     /** `initialize` → `authMethods`: `[{id, name, description?, type?, args?, env?, vars?}]`. */
     fun authMethods(element: JsonElement?): List<io.github.mlehmoine.wrangler.agents.AuthMethod> =

@@ -7,7 +7,8 @@ import java.nio.file.Path
 
 /**
  * Safe removal (DESIGN §3.6). Never `branch -D`, never delete a directory itself, and `--force` only when the
- * user explicitly chose to discard the changes they were shown.
+ * user explicitly chose to discard the changes they were shown, or for a clean worktree git refuses only because it
+ * has submodules.
  * Order: uncommitted-work check → teardown → `git worktree remove` → optional `git branch -d`.
  * A failure at any step stops the rest.
  */
@@ -31,6 +32,8 @@ class TaskRemover(
         /** [reason] completes “The project's teardown script …”, e.g. “failed (exit 2)”. */
         data class TeardownFailed(val reason: String) : Result
         data class GitRefused(val message: String, val files: List<StatusEntry>) : Result
+        /** Wrangler stopped before asking git: [files] changed since the user looked (or appeared during teardown). */
+        data class Changed(val message: String, val files: List<StatusEntry>) : Result
         /** Worktree removed, but `git branch -d` refused (message from git). */
         data class BranchKept(val message: String) : Result
     }
@@ -39,7 +42,7 @@ class TaskRemover(
         if (task.mainCheckout) return Check.RecordOnly
         val wt = Path.of(task.worktreePath)
         if (!Files.isDirectory(wt)) return Check.Missing
-        val status = ops.status(wt)
+        val status = ops.status(wt, allSubmodules = true)
         if (status.hasUncommittedWork) return Check.Dirty(status.entries)
         return branchCheck(task)
     }
@@ -74,23 +77,37 @@ class TaskRemover(
         if (task.mainCheckout) return Result.Removed
         val wt = Path.of(task.worktreePath)
         if (Files.isDirectory(wt)) {
-            val status = ops.status(wt)
-            if (discard == null && status.hasUncommittedWork) return Result.GitRefused("Worktree has uncommitted changes", status.entries)
+            val status = ops.status(wt, allSubmodules = true)
+            if (discard == null && status.hasUncommittedWork) return Result.Changed("Worktree has uncommitted changes", status.entries)
             if (discard != null) {
                 val unseen = status.entries.filter { it.path !in discard }
-                if (unseen.isNotEmpty()) return Result.GitRefused("Files changed since you agreed to discard the changes", unseen)
+                if (unseen.isNotEmpty()) return Result.Changed("Files changed since you agreed to discard the changes", unseen)
             }
+            // --force (discarding, or for submodules below) deletes the submodules' repositories too: never while one
+            // holds history that exists nowhere else. The user agreed to lose files, not commits or stashes.
+            val local = ops.submodulesWithLocalWork(wt)
+            if (local == null) return Result.Changed("Couldn't check the worktree's submodules for unsaved work", emptyList())
+            if (local.isNotEmpty())
+                return Result.Changed("These submodules have stashes or commits that no remote has; push or drop them first: ${local.joinToString()}", emptyList())
             if (teardown != null) {
                 val failure = teardown()
                 if (failure != null) return Result.TeardownFailed(failure)
+                // Teardown takes time, and something else may have written to the worktree meanwhile.
+                if (discard != null) {
+                    val unseen = ops.status(wt, allSubmodules = true).entries.filter { it.path !in discard }
+                    if (unseen.isNotEmpty()) return Result.Changed("Files changed while the teardown script ran", unseen)
+                }
             }
-            val removed = if (discard != null) ops.forceRemoveWorktree(repo, wt) else ops.removeWorktree(repo, wt)
+            var removed = if (discard != null) ops.forceRemoveWorktree(repo, wt) else ops.removeWorktree(repo, wt)
+            // git refuses any worktree with submodules, clean or not; their work was checked above.
+            if (!removed.ok && discard == null && "submodule" in removed.stderr && !ops.status(wt, allSubmodules = true).hasUncommittedWork)
+                removed = ops.forceRemoveWorktree(repo, wt)
             if (!removed.ok) {
-                val files = runCatching { ops.status(wt).entries }.getOrDefault(emptyList())
+                val files = runCatching { ops.status(wt, allSubmodules = true).entries }.getOrDefault(emptyList())
                 return Result.GitRefused(removed.stderr.trim().ifEmpty { removed.stdout.trim() }, files)
             }
         } else {
-            ops.prune(repo)
+            ops.forgetMissingWorktree(repo, wt)
         }
         cleanupEmptyRoot(wt.parent)
         if (deleteBranch && task.branch.isNotBlank()) {

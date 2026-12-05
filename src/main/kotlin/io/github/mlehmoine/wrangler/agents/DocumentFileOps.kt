@@ -4,6 +4,7 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.impl.LoadTextUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -28,19 +29,25 @@ import java.util.concurrent.ConcurrentHashMap
 class DocumentFileOps(root: Path, private val project: () -> Project?) : ClientFileOps {
     private val root: Path = root.toAbsolutePath().normalize()
 
-    /** Each document's modification stamp when the agent last read or wrote it. */
+    /**
+     * What each file held when the agent last read or wrote it (a fingerprint of the text). By content, not by
+     * modification stamp: an edit the IDE has saved since is still one the agent hasn't seen.
+     */
     private val seen = ConcurrentHashMap<Path, Long>()
 
     override suspend fun read(path: Path, line: Int?, limit: Int?): String {
         val file = resolve(path)
-        val inEditor = readAction {
-            val vf = LocalFileSystem.getInstance().findFileByNioFile(file) ?: return@readAction null
-            // Only a loaded document can differ from the disk.
-            val doc = FileDocumentManager.getInstance().getCachedDocument(vf) ?: return@readAction null
-            seen[file] = doc.modificationStamp
-            doc.text
-        }
-        val text = inEditor ?: withContext(Dispatchers.IO) { Files.readString(file) }
+        // Current with the disk first: the agent's own shell commands change files too.
+        val vf = withContext(Dispatchers.IO) { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file) }
+        val text = vf?.let {
+            readAction {
+                // Only a loaded document can differ from the disk. Otherwise decoded as a document would be (its
+                // charset, no BOM), so that a write compares like with like.
+                FileDocumentManager.getInstance().getCachedDocument(vf)?.text
+                    ?: if (vf.isDirectory || vf.fileType.isBinary) null else LoadTextUtil.loadText(vf).toString()
+            }
+        } ?: withContext(Dispatchers.IO) { Files.readString(file) }
+        seen[file] = fingerprint(text)
         return slice(text, line, limit)
     }
 
@@ -62,11 +69,12 @@ class DocumentFileOps(root: Path, private val project: () -> Project?) : ClientF
                     ?: VfsUtil.createDirectoryIfMissing(file.parent.toString())?.createChildData(this@DocumentFileOps, file.fileName.toString())
                     ?: error("Couldn't create $file")
                 val doc = fdm.getDocument(vf) ?: error("$file isn't a text file")
-                if (fdm.isDocumentUnsaved(doc) && seen[file] != doc.modificationStamp)
-                    error("$file has changes in the editor that you haven't seen. Read it again, then write your change.")
+                val before = seen[file]
+                val changed = if (before != null) before != fingerprint(doc.text) else fdm.isDocumentUnsaved(doc)
+                if (changed) error("$file has changes in the editor that you haven't seen. Read it again, then write your change.")
                 doc.setText(text)
                 fdm.saveDocument(doc)
-                seen[file] = doc.modificationStamp
+                seen[file] = fingerprint(doc.text)
             }
         }
     }
@@ -75,6 +83,12 @@ class DocumentFileOps(root: Path, private val project: () -> Project?) : ClientF
     private fun resolve(path: Path): Path = root.resolve(path).normalize()
 
     companion object {
+        /** Line separators as a document has them, so text read from disk and from the editor compare equal. */
+        private fun fingerprint(text: String): Long {
+            val t = StringUtil.convertLineSeparators(text)
+            return (t.length.toLong() shl 32) xor (t.hashCode().toLong() and 0xffffffffL)
+        }
+
         /** [line] is 1-based; [limit] is a number of lines. Either may be absent. */
         fun slice(text: String, line: Int?, limit: Int?): String {
             if (line == null && limit == null) return text
@@ -94,7 +108,8 @@ class DocumentFileOps(root: Path, private val project: () -> Project?) : ClientF
             if (!normal.startsWith(normalRoot)) return false
             val realRoot = runCatching { normalRoot.toRealPath() }.getOrNull() ?: return false
             var existing: Path? = normal
-            while (existing != null && !Files.exists(existing)) existing = existing.parent
+            // A link counts as existing even when what it points to doesn't: following it is what's checked.
+            while (existing != null && !Files.exists(existing, java.nio.file.LinkOption.NOFOLLOW_LINKS)) existing = existing.parent
             val real = existing?.let { runCatching { it.toRealPath() }.getOrNull() } ?: return false
             return real.startsWith(realRoot)
         }

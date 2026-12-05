@@ -20,7 +20,8 @@ class JiraIssueResolver : TicketResolver {
             host.endsWith(".atlassian.net") -> query(uri, "selectedIssue")
             else -> null
         }?.uppercase()?.takeIf { KEY.matches(it) } ?: return null
-        val base = "${uri.scheme}://${uri.rawAuthority}" + if (browse >= 0) parts.take(browse).joinToString("") { "/$it" } else ""
+        // Host and port only: a pasted link may carry credentials (user:token@), which must not reach the agent.
+        val base = "${uri.scheme}://${uri.host}" + (if (uri.port >= 0) ":${uri.port}" else "") + if (browse >= 0) parts.take(browse).joinToString("") { "/$it" } else ""
         return Ticket(key, "", "$base/browse/$key")
     }
 

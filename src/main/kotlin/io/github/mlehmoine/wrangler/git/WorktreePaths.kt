@@ -2,7 +2,6 @@ package io.github.mlehmoine.wrangler.git
 
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.MessageDigest
 
 /** Where task worktrees live (DESIGN §3.2). */
 object WorktreePaths {
@@ -41,5 +40,5 @@ object WorktreePaths {
     }
 
     fun shortHash(s: String): String =
-        MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).take(4).joinToString("") { "%02x".format(it) }
+        io.github.mlehmoine.wrangler.util.Hashes.sha256(s.toByteArray()).take(8)
 }

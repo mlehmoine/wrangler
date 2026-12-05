@@ -69,6 +69,25 @@ class DocumentFileOpsTest : BasePlatformTestCase() {
         assertEquals("start\nmy unsaved line\nagent line\n", document(file).text)
     }
 
+    /** Saved edits count too: the IDE saves on its own (autosave), and the agent still hasn't seen them. */
+    fun testNeverOverwritesSavedEditsTheAgentHasNotSeen() = runBlocking {
+        val file = Files.writeString(root.resolve("d.txt"), "start\n")
+        ops.read(file, null, null)
+        typeInEditor(file, "start\nmy saved line\n")
+        ApplicationManager.getApplication().invokeAndWait { FileDocumentManager.getInstance().saveAllDocuments() }
+        assertNotNull("the write must be refused", runCatching { ops.write(file, "agent's version\n") }.exceptionOrNull())
+        assertEquals("start\nmy saved line\n", Files.readString(file))
+    }
+
+    /** With no window open, files are read and written on disk; writes are still kept inside the project. */
+    fun testWithoutAWindowUsesTheDisk() = runBlocking {
+        val disk = DocumentFileOps(root) { null }
+        val file = root.resolve("e/f.txt")
+        disk.write(file, "on disk\n")
+        assertEquals("on disk\n", disk.read(file, null, null))
+        assertNotNull(runCatching { disk.write(root.resolve("../escape.txt"), "no") }.exceptionOrNull())
+    }
+
     fun testWritesOnlyInsideTheProject() = runBlocking {
         val outside = Files.createTempDirectory("wrangler-outside").toRealPath()
         com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess.allowRootAccess(testRootDisposable, outside.toString())
@@ -77,6 +96,19 @@ class DocumentFileOpsTest : BasePlatformTestCase() {
         Files.createSymbolicLink(root.resolve("link"), outside)
         assertNotNull(runCatching { ops.write(root.resolve("link/x.txt"), "no") }.exceptionOrNull())
         assertFalse(Files.exists(outside.resolve("x.txt")))
+        // A link to something that doesn't exist yet: writing through it would create a file outside.
+        Files.createSymbolicLink(root.resolve("dangling"), outside.resolve("made.txt"))
+        assertNotNull(runCatching { ops.write(root.resolve("dangling"), "no") }.exceptionOrNull())
+        assertNotNull(runCatching { DocumentFileOps(root) { null }.write(root.resolve("dangling"), "no") }.exceptionOrNull())
+        assertFalse(Files.exists(outside.resolve("made.txt")))
+    }
+
+    /** A file with a byte-order mark: read from disk, then written, without the write being refused. */
+    fun testAFileWithAByteOrderMarkCanBeReadThenWritten() = runBlocking {
+        val file = Files.write(root.resolve("bom.txt"), byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "hello\n".toByteArray())
+        assertEquals("hello\n", ops.read(file, null, null))
+        ops.write(file, "bye\n")
+        assertEquals("bye\n", document(file).text)
     }
 
     fun testSlicesLines() {

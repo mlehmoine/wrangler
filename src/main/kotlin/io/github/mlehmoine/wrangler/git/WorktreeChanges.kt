@@ -76,6 +76,7 @@ suspend fun WorktreeOps.changes(worktree: Path, against: CompareWith, git: GitCl
  * would show as the branch's. Returns the ref used and the merge-base commit.
  */
 internal suspend fun forkPoint(worktree: Path, base: String, git: GitCli = GitCli()): Pair<String, String> {
+    WorktreeOps.requireRef(base)
     val candidates = linkedSetOf(base)
     git.run(worktree, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "$base@{upstream}").takeIf { it.ok }
         ?.stdout?.trim()?.takeIf { it.isNotEmpty() }?.let(candidates::add)

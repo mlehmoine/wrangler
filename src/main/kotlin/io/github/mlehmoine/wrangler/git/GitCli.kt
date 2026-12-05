@@ -16,7 +16,7 @@ data class GitResult(val exitCode: Int, val stdout: String, val stderr: String) 
 
 class GitException(message: String, val result: GitResult) : Exception(message)
 
-/** Thin wrapper over the `git` executable. Never used with destructive flags (DESIGN §3.6 rule 1). */
+/** Thin wrapper over the `git` executable. `--force` only through [WorktreeOps.forceRemoveWorktree] (DESIGN §3.6). */
 class GitCli(private val executable: String = "git") {
     suspend fun run(cwd: Path, vararg args: String): GitResult = withContext(Dispatchers.IO) {
         val process = ProcessBuilder(listOf(executable) + args)

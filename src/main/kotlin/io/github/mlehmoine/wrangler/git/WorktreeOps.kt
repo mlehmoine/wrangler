@@ -79,16 +79,49 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
         git.run(repo, "switch", "-c", branch).orThrow()
     }
 
-    /** `git worktree add -b <branch> <path> <base>` or, for an existing branch, `git worktree add <path> <branch>`. */
-    suspend fun addWorktree(repo: Path, path: Path, branch: String, base: String?, createBranch: Boolean) {
+    /**
+     * `git worktree add -b <branch> <path> <base>` or, for an existing branch, `git worktree add <path> <branch>`.
+     * [base] may be a remote branch (`origin/feat`): with [track], the new branch tracks it.
+     */
+    suspend fun addWorktree(repo: Path, path: Path, branch: String, base: String?, createBranch: Boolean, track: Boolean = false) {
         requireRef(branch); base?.let(::requireRef)
-        val args = if (createBranch) listOf("worktree", "add", "-b", branch, path.toString()) + listOfNotNull(base)
+        val args = if (createBranch) listOf("worktree", "add") + listOfNotNull("--track".takeIf { track }) + listOf("-b", branch, path.toString()) + listOfNotNull(base)
         else listOf("worktree", "add", path.toString(), branch)
         git.run(repo, *args.toTypedArray()).orThrow()
     }
 
-    suspend fun status(worktree: Path): WorkingTreeStatus =
-        GitStatusParser.parse(git.run(worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all").orThrow().stdout)
+    suspend fun hasLocalBranch(repo: Path, branch: String): Boolean =
+        isSafeRef(branch) && git.run(repo, "show-ref", "--verify", "--quiet", "refs/heads/$branch").ok
+
+    /**
+     * Whether [branch] ever moved since it was created: more than its creation entry in its reflog. A branch nobody
+     * committed on is "merged" into its base too, but it isn't finished work. Unknown (no reflog) counts as not moved.
+     */
+    suspend fun branchMoved(repo: Path, branch: String): Boolean {
+        if (!isSafeRef(branch)) return false
+        val r = git.run(repo, "reflog", "show", "--format=%H", "refs/heads/$branch", "--")
+        return r.ok && r.stdout.lines().count { it.isNotBlank() } > 1
+    }
+
+    /**
+     * [allSubmodules]: submodule changes count whatever the repository's `submodule.*.ignore` / `diff.ignoreSubmodules`
+     * say. Removal needs that; elsewhere the repository's choice stands (and it's slower in big repositories).
+     */
+    suspend fun status(worktree: Path, allSubmodules: Boolean = false): WorkingTreeStatus =
+        GitStatusParser.parse(git.run(worktree, *listOfNotNull("status", "--porcelain=v1", "-z", "--untracked-files=all",
+            "--ignore-submodules=none".takeIf { allSubmodules }).toTypedArray()).orThrow().stdout)
+
+    /**
+     * The submodules (recursively) of [worktree] holding history that exists nowhere else: stashes, or commits that no
+     * remote branch or tag has. Removing the worktree deletes their repositories too. Their file changes aren't counted
+     * here: the parent's [status] (with `allSubmodules`) shows them as uncommitted work, which the user can discard.
+     * Empty when there's none; null when git failed.
+     */
+    suspend fun submodulesWithLocalWork(worktree: Path): List<String>? {
+        val r = git.run(worktree, "submodule", "foreach", "--quiet", "--recursive",
+            "if [ -n \"\$(git stash list)\$(git rev-list -n1 HEAD --branches --not --remotes --tags)\" ]; then echo \"\$displaypath\"; fi")
+        return if (r.ok) r.stdout.lines().filter { it.isNotBlank() } else null
+    }
 
     suspend fun aheadBehind(repo: Path, branch: String, base: String): AheadBehind? {
         if (!isSafeRef(branch) || !isSafeRef(base)) return null
@@ -125,7 +158,12 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
         return git.run(repo, "branch", "-d", branch)
     }
 
-    suspend fun prune(repo: Path): GitResult = git.run(repo, "worktree", "prune")
+    /**
+     * Drops git's record of the one worktree at [worktree] whose directory is gone; other worktrees, even ones that
+     * are missing for now (an unmounted volume), keep theirs. `git worktree remove` does that for a missing directory.
+     */
+    suspend fun forgetMissingWorktree(repo: Path, worktree: Path): GitResult =
+        git.run(repo, "worktree", "remove", worktree.toString())
 
     companion object {
         /**

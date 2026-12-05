@@ -198,6 +198,8 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
     private val search = SearchTextField(false)
     private val status = com.intellij.ui.components.JBLabel()
     private var all: List<RegistryAgent> = emptyList()
+    /** Until the registry has answered. */
+    private var loading = true
     /** Checked once per agent, not on every repaint: it looks through PATH. */
     private val availability = HashMap<String, Availability>()
 
@@ -222,9 +224,10 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
         ApplicationManager.getApplication().executeOnPooledThread {
             val fresh = runCatching { AcpRegistry.getInstance().refresh() }
             ApplicationManager.getApplication().invokeLater({
+                loading = false
                 fresh.onSuccess { show(it); status.text = "" }
-                    .onFailure { status.text = if (all.isEmpty()) "Couldn't load the ACP Registry: ${it.message}" else "Showing the saved list: couldn't update it (${it.message})" }
-            }, ModalityState.any())
+                    .onFailure { filter(); status.text = if (all.isEmpty()) "Couldn't load the ACP Registry: ${it.message}" else "Showing the saved list: couldn't update it (${it.message})" }
+            }, ModalityState.any()) { isDisposed }   // the dialog may be closed by then
         }
         init()
     }
@@ -237,7 +240,7 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
     private fun filter() {
         val q = search.text.trim().lowercase()
         model.replaceAll(all.filter { q.isEmpty() || q in it.name.lowercase() || q in it.id || q in it.description.orEmpty().lowercase() })
-        list.emptyText.text = if (all.isEmpty()) "Loading…" else "No matching agents"
+        list.emptyText.text = if (all.isEmpty() && loading) "Loading…" else "No matching agents"
     }
 
     fun chosen(): List<RegistryAgent> = list.selectedValuesList
