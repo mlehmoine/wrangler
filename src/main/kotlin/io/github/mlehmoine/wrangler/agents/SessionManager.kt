@@ -57,7 +57,12 @@ data class AgentStatus(
     val terminalAgent: String? = null,
     /** Found only by its process: running, and nothing more is known. */
     val processOnly: Boolean = false,
+    /** Sub-agents the agent started that are still at work (Claude Code's Agent tool). */
+    val subagents: List<SubagentActivity> = emptyList(),
 )
+
+/** A sub-agent at work: what it was asked to do ([title], e.g. "Count files"), and the tool it's running now, if any. */
+data class SubagentActivity(val title: String, val activity: String? = null)
 
 data class PlanProgress(val done: Int, val total: Int, val current: String?)
 
@@ -206,8 +211,9 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             val st = s ?: _state.value
             val activity = when (st.session) {
                 SessionState.AwaitingPermission -> st.pendingPermissions.firstOrNull()?.let { "Waiting for you: ${it.title}" }
-                SessionState.Working -> st.items.lastOrNull { it is ChatItem.ToolCard && !it.status.finished }
-                    ?.let { (it as ChatItem.ToolCard).title } ?: "Thinking"
+                // The agent's own calls: its sub-agents' are listed apart ([AgentStatus.subagents]).
+                SessionState.Working -> st.items.lastOrNull { it is ChatItem.ToolCard && !it.status.finished && it.parentId == null }
+                    ?.let { (it as ChatItem.ToolCard).let { c -> if (c.subagent) "Waiting for its sub-agent: ${c.title}" else c.title } } ?: "Thinking"
                 else -> null
             }
             tasks.setAgentStatus(taskId, AgentStatus(
@@ -219,6 +225,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 lastReply = st.items.lastOrNull { it is ChatItem.AssistantMsg }?.let { lastReplyLine((it as ChatItem.AssistantMsg).markdown) },
                 lastEventAt = lastEventAt.takeIf { it > 0 },
                 stalled = stalled,
+                subagents = if (st.session.running) io.github.mlehmoine.wrangler.ui.chat.Subagents.running(st.items) else emptyList(),
                 error = (st.session as? SessionState.Ended)?.takeIf { it.reason == EndReason.FAILED }
                     ?.let { ended -> ended.message ?: st.items.lastOrNull { it is ChatItem.SystemNote && it.error }?.let { (it as ChatItem.SystemNote).text } },
             ))

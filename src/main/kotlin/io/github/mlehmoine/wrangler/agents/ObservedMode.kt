@@ -125,6 +125,11 @@ data class ObservedState(
     val plan: PlanProgress? = null,
     val sessionId: String? = null,
     val transcriptPath: String? = null,
+    /**
+     * Sub-agents at work, by the id of the Agent call that started each: from its `PreToolUse` to its `PostToolUse`.
+     * A sub-agent started in the background returns from that call at once, so it isn't seen once launched.
+     */
+    val subagents: Map<String, String> = emptyMap(),
 ) {
     /** One hook event's input, written at [t] (see [ClaudeHooks.command]); anything that isn't one is skipped. */
     fun add(event: String, t: Long): ObservedState {
@@ -132,15 +137,19 @@ data class ObservedState(
         fun str(key: String, from: JsonObject = e) = (from[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val base = copy(lastEventAt = t, sessionId = str("session_id") ?: sessionId, transcriptPath = str("transcript_path") ?: transcriptPath)
         return when (str("hook_event_name")) {
-            "SessionStart" -> base.copy(state = SessionState.Idle, activity = null, turnStartedAt = null, plan = null)
+            "SessionStart" -> base.copy(state = SessionState.Idle, activity = null, turnStartedAt = null, plan = null, subagents = emptyMap())
             "UserPromptSubmit" -> base.copy(state = SessionState.Working, activity = null, turnStartedAt = t)
             "PreToolUse" -> {
                 val input = e["tool_input"] as? JsonObject
                 val plan = if (str("tool_name") == "TodoWrite") planItems(input)?.let(SessionManager::planProgress) else base.plan
+                val started = if (str("tool_name") in io.github.mlehmoine.wrangler.agents.acp.AcpUpdates.SUBAGENT_TOOLS)
+                    base.subagents + ((str("tool_use_id") ?: "t$t") to ((input?.get("description") as? JsonPrimitive)?.content ?: "Sub-agent"))
+                    else base.subagents
                 base.copy(state = SessionState.Working, activity = describeTool(str("tool_name"), input), plan = plan,
-                    turnStartedAt = base.turnStartedAt ?: t)
+                    turnStartedAt = base.turnStartedAt ?: t, subagents = started)
             }
-            "PostToolUse" -> base.copy(state = SessionState.Working, turnStartedAt = base.turnStartedAt ?: t)
+            "PostToolUse" -> base.copy(state = SessionState.Working, turnStartedAt = base.turnStartedAt ?: t,
+                subagents = str("tool_use_id")?.let { base.subagents - it } ?: base.subagents)
             "Notification" -> when (str("notification_type")) {
                 "idle_prompt" -> base.copy(state = SessionState.Idle)
                 // Older Claude Code sends no type, only for permission prompts.
@@ -148,8 +157,9 @@ data class ObservedState(
                     base.copy(state = SessionState.AwaitingPermission, activity = "Waiting for you: " + (str("message") ?: "a permission request"))
                 else -> base   // e.g. auth_success: nothing for you to do
             }
-            "Stop" -> base.copy(state = SessionState.Idle, activity = null, turnStartedAt = null, lastTurnEndedAt = t)
-            "SessionEnd" -> base.copy(state = SessionState.Ended(EndReason.EXITED, null), activity = null, turnStartedAt = null)
+            // The turn is over: any sub-agent it waited for is done (one whose PostToolUse never came, e.g. interrupted).
+            "Stop" -> base.copy(state = SessionState.Idle, activity = null, turnStartedAt = null, lastTurnEndedAt = t, subagents = emptyMap())
+            "SessionEnd" -> base.copy(state = SessionState.Ended(EndReason.EXITED, null), activity = null, turnStartedAt = null, subagents = emptyMap())
             else -> this
         }
     }
@@ -157,6 +167,7 @@ data class ObservedState(
     fun toStatus(lastReply: String?, stalled: Boolean) = AgentStatus(
         state = state, activity = activity, lastTurnEndedAt = lastTurnEndedAt, turnStartedAt = turnStartedAt, plan = plan,
         lastReply = lastReply, lastEventAt = lastEventAt, stalled = stalled, observed = true, terminalAgent = "Claude Code",
+        subagents = subagents.values.map { SubagentActivity(it) },
     )
 
     companion object {
@@ -275,7 +286,8 @@ object ClaudeTranscript {
             else -> emptyList()
         }
         return listOf(
-            AgentEvent.ToolCallStarted(id, kind, ObservedState.describeTool(name, input) ?: name, ToolStatus.IN_PROGRESS, listOfNotNull(path), t),
+            AgentEvent.ToolCallStarted(id, kind, ObservedState.describeTool(name, input) ?: name, ToolStatus.IN_PROGRESS, listOfNotNull(path),
+                subagent = name in io.github.mlehmoine.wrangler.agents.acp.AcpUpdates.SUBAGENT_TOOLS, t = t),
         ) + if (diffs.isNotEmpty()) listOf(AgentEvent.ToolCallUpdated(id, diffs = diffs, t = t)) else emptyList()
     }
 

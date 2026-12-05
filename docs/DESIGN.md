@@ -681,6 +681,47 @@ no change does not count.
 - Elapsed time in the current turn, total session time, token usage.
 - Activity sparkline or last-N tool calls (optional, v2).
 
+### 5.3a Sub-agents
+Claude Code's sub-agents (its Agent tool, formerly Task) are told over ACP without any opt-in:
+- The Agent call is an ordinary tool call (`_meta.claudeCode.toolName` = `Agent`), titled with
+  the sub-agent's description, and in progress until the sub-agent is done.
+- Everything the sub-agent does comes in the same `session/update` stream, tagged
+  `_meta.claudeCode.parentToolUseId` = that call's id. Its tool calls keep the tag
+  (`ToolCallStarted.parentId`); its messages and thoughts are dropped, since its report comes
+  back as the Agent call's result.
+- *Built:* the chat shows a sub-agent's calls inside its Agent card ("Sub-agent", with what
+  it's doing now while collapsed). The task row shows how many sub-agents are at work
+  ("2 sub-agents"); its details list each with its current tool (at most three); so does
+  the tooltip. A sub-agent is at work while its Agent call is, or, launched in the background,
+  while one of its calls is.
+- Terminal sessions (§4.2.2): from the hooks, `PreToolUse` to `PostToolUse` of each Agent call
+  (by `tool_use_id`); a background sub-agent isn't seen once launched.
+- Not used: the adapter's native sub-agent sessions (an ACP RFD, offered when the client
+  declares `clientCapabilities.subagents`): each sub-agent as a session of its own with a work
+  state. Worth revisiting once the RFD is settled.
+
+### 5.3b Background work and turns of the agent's own
+Claude Code can leave a command running in the background (Bash `run_in_background`, Monitor)
+and carry on when it finishes. Over plain ACP:
+- The Bash call completes at once ("Command running in background with ID: …"); nothing is
+  told while the process runs.
+- When it finishes, the agent takes a turn by itself, after its prompt has returned: messages
+  and tool calls arrive with no prompt in flight. Every turn ends with a `usage_update` that
+  carries `cost`; an autonomous one also carries `_meta._claude/origin.kind` = `task-notification`.
+- *Built (`AutonomousTurns`):* output with no prompt in flight opens a turn
+  (`TurnStarted(autonomous)`: Working, and the chat notes "The agent carried on by itself");
+  the cost report closes it (Idle, "Done, unread", notification). Should none come, the turn
+  closes after 60 s with nothing happening and no tool call running. A prompt sent meanwhile
+  takes the turn over. A prompt's own turn ends as its result is read, so it is always told
+  before what the agent does next.
+- **TODO: show the background processes themselves.** claude-agent-acp tells their lifecycle
+  only to clients of its AIR extension that declare the `asyncTasks` capability
+  (`clientCapabilities._meta`, checked by `clientSupportsAirCapability`): `async_task_spawned`,
+  `async_task_progress` and `async_task_state_update`. With it, a task could show
+  "2 background processes" (with what each runs) while its agent is idle. First spike what else
+  changes when Wrangler announces itself as an AIR client (about six places in the adapter check
+  `isAirClient`), then record a session and build on it.
+
 ### 5.4 Attention
 - IDE notification (balloon) and optional system notification when a task enters
   **Needs you** or **Idle**, rate-limited, suppressed if that chat is focused.

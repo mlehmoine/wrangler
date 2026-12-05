@@ -14,6 +14,10 @@ object TaskTooltip {
         t.ticketUrl?.let { append("<br>Ticket: ").append(e(it)) }
         append("<br>Status: ").append(model.status(t).label)
         model.agents[t.id]?.activity?.let { append("<br>").append(e(it)) }
+        model.agents[t.id]?.subagents?.takeIf { it.isNotEmpty() && !t.archived }?.let { subs ->
+            append("<br>").append(subagentCount(subs.size)).append(":")
+            subs.forEach { s -> append("<br>&nbsp;&nbsp;").append(e(s.title)); s.activity?.let { append(" · ").append(e(it)) } }
+        }
         model.git[t.id]?.let { g ->
             val parts = mutableListOf<String>()
             g.status?.entries?.size?.takeIf { it > 0 }?.let { parts += "$it changed" }
@@ -26,6 +30,9 @@ object TaskTooltip {
         append("</html>")
     }
 }
+
+/** "1 sub-agent", "3 sub-agents": running, as the task list shows them. */
+internal fun subagentCount(n: Int) = if (n == 1) "1 sub-agent" else "$n sub-agents"
 
 /** Swing renders any label or tooltip text that starts with `<html>` as HTML: text from agents and git goes through here. */
 object Html {

@@ -27,6 +27,10 @@ sealed interface AgentEvent {
     @Serializable @SerialName("thought_delta")
     data class ThoughtDelta(val messageId: String?, val text: String, override val t: Long = now()) : AgentEvent
 
+    /**
+     * [subagent]: the call starts a sub-agent (Claude Code's Agent/Task tool); it runs until the sub-agent is done.
+     * [parentId]: made by the sub-agent that call [parentId] started, not by the agent itself.
+     */
     @Serializable @SerialName("tool_call")
     data class ToolCallStarted(
         val id: String,
@@ -34,6 +38,8 @@ sealed interface AgentEvent {
         val title: String,
         val status: ToolStatus = ToolStatus.PENDING,
         val locations: List<String> = emptyList(),
+        val parentId: String? = null,
+        val subagent: Boolean = false,
         override val t: Long = now(),
     ) : AgentEvent
 
@@ -47,6 +53,8 @@ sealed interface AgentEvent {
         val locations: List<String>? = null,
         val output: String? = null,
         val diffs: List<FileDiff>? = null,
+        val parentId: String? = null,
+        val subagent: Boolean? = null,
         override val t: Long = now(),
     ) : AgentEvent
 
@@ -69,8 +77,9 @@ sealed interface AgentEvent {
     @Serializable @SerialName("permission_resolved")
     data class PermissionResolved(val requestId: String, val optionId: String?, override val t: Long = now()) : AgentEvent
 
+    /** [autonomous]: the agent carried on by itself, outside any prompt (e.g. a background command it started finished). */
     @Serializable @SerialName("turn_started")
-    data class TurnStarted(override val t: Long = now()) : AgentEvent
+    data class TurnStarted(val autonomous: Boolean = false, override val t: Long = now()) : AgentEvent
 
     @Serializable @SerialName("turn_ended")
     data class TurnEnded(val stopReason: String, override val t: Long = now()) : AgentEvent

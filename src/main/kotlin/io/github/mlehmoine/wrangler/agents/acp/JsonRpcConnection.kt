@@ -39,6 +39,7 @@ class JsonRpcConnection(
     private val writer: Writer = output.writer(Charsets.UTF_8)
     private val nextId = AtomicInteger(0)
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonElement>>()
+    private val resultHooks = ConcurrentHashMap<Int, (JsonElement) -> Unit>()
     /** Set once the agent's output has ended: no reply can come any more. */
     @Volatile private var closed = false
 
@@ -94,15 +95,22 @@ class JsonRpcConnection(
                         RpcException((error["code"] as? JsonPrimitive)?.intOrNull ?: -32603, (error["message"] as? JsonPrimitive)?.content ?: "error")
                     )
                 } else {
-                    deferred.complete(msg["result"] ?: JsonNull)
+                    val result = msg["result"] ?: JsonNull
+                    resultHooks.remove(key)?.let { hook -> runCatching { hook(result) } }
+                    deferred.complete(result)
                 }
             }
         }
     }
 
-    suspend fun request(method: String, params: JsonElement): JsonElement {
+    /**
+     * Sends a request and waits for its result. [onResult] runs on the reader as the result arrives, before any
+     * message after it is handled: for what must happen in order with the messages that follow.
+     */
+    suspend fun request(method: String, params: JsonElement, onResult: ((JsonElement) -> Unit)? = null): JsonElement {
         val id = nextId.incrementAndGet()
         val deferred = CompletableDeferred<JsonElement>()
+        onResult?.let { resultHooks[id] = it }
         pending[id] = deferred
         return try {
             // Checked after registering: either this sees the close, or the reader's cleanup sees this request.
@@ -115,6 +123,7 @@ class JsonRpcConnection(
             deferred.await()
         } finally {
             pending.remove(id)
+            resultHooks.remove(id)
         }
     }
 

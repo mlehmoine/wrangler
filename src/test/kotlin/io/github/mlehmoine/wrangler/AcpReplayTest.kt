@@ -120,6 +120,37 @@ class AcpReplayTest {
         assertEquals(io.github.mlehmoine.wrangler.agents.EndReason.EXITED, (chat.session as SessionState.Ended).reason)
     }
 
+    /**
+     * The agent starts `sleep 25` in the background and answers; 25 s after its prompt returned, it carries on by
+     * itself to report the command finished. That output is a turn of its own, closed by its cost report.
+     */
+    @Test fun outputAfterThePromptIsATurnOfItsOwn() = runBlocking {
+        val agent = FakeAgent("05-background-turn")
+        val session = withTimeout(10_000) { connect(agent) }
+        val events = mutableListOf<AgentEvent>()
+        val collector = scope.launch { session.events.collect { synchronized(events) { events += it } } }
+        withTimeout(10_000) { session.sendPrompt("Run `sleep 25; echo finished-bg` in the background, then say 'started'.") }
+        withTimeout(5_000) { collector.join() }
+        assertEquals(emptyList(), agent.errors)
+
+        val turns = events.filter { it is AgentEvent.TurnStarted || it is AgentEvent.TurnEnded }
+        assertEquals(listOf(AgentEvent.TurnStarted::class, AgentEvent.TurnEnded::class, AgentEvent.TurnStarted::class, AgentEvent.TurnEnded::class),
+            turns.map { it::class })
+        assertEquals(listOf(false, true), turns.filterIsInstance<AgentEvent.TurnStarted>().map { it.autonomous })
+        // The second turn holds the agent's report and ends after it.
+        val second = events.subList(events.indexOf(turns[2]), events.indexOf(turns[3]))
+        assertEquals("The background command finished with exit code 0.",
+            second.filterIsInstance<AgentEvent.AssistantDelta>().joinToString("") { it.text })
+
+        val beforeEnd = events.filter { it !is AgentEvent.SessionEnded }
+        assertEquals(SessionState.Idle, SessionState.of(beforeEnd))
+        val chat = ChatReducer().applyAll(events)
+        assertEquals(listOf("started", "The background command finished with exit code 0."),
+            chat.items.filterIsInstance<ChatItem.AssistantMsg>().map { it.markdown })
+        assertTrue(chat.items.filterIsInstance<ChatItem.AssistantMsg>().none { it.streaming })
+        assertTrue(chat.items.any { it is ChatItem.SystemNote && it.text == "The agent carried on by itself" })
+    }
+
     @Test fun manualModePermissionsAllowAndReject() = runBlocking {
         val agent = FakeAgent("03-manual-permissions")
         val session = withTimeout(10_000) { connect(agent) }

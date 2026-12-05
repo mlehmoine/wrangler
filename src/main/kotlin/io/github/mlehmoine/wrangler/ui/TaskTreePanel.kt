@@ -297,6 +297,9 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
                     icon = WranglerIcons.status(wranglerModel.status(t))
                     append(t.name)
                     if (t.mainCheckout) append("  main", SimpleTextAttributes.GRAYED_BOLD_ATTRIBUTES)
+                    wranglerModel.agents[t.id]?.subagents?.size?.takeIf { it > 0 && !t.archived }?.let { n ->
+                        append("  " + subagentCount(n), SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    }
                     append("  " + TaskTreeModel.ago(t.lastUpdated), SimpleTextAttributes.GRAYED_ATTRIBUTES)
                 }
                 is TreeItem.Unmanaged -> {
@@ -308,6 +311,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
                     icon = when (line.kind) {
                         DetailLine.Kind.WAITING -> com.intellij.icons.AllIcons.General.User
                         DetailLine.Kind.AGENT -> com.intellij.icons.AllIcons.Nodes.Console
+                        DetailLine.Kind.SUBAGENT -> com.intellij.icons.AllIcons.Debugger.Threads
                         DetailLine.Kind.PLAN -> com.intellij.icons.AllIcons.Actions.ListFiles
                         DetailLine.Kind.REPLY -> com.intellij.icons.AllIcons.Toolwindows.ToolWindowMessages
                         DetailLine.Kind.GIT -> com.intellij.icons.AllIcons.Vcs.Branch
