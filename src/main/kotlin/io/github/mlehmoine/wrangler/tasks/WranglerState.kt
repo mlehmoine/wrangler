@@ -86,6 +86,8 @@ class TaskRecord {
     var mainCheckout: Boolean = false
     /** True when the worktree was created outside Wrangler and adopted (DESIGN §3.4). */
     var adopted: Boolean = false
+    /** Claude Code started in the task's terminal reports its status through hooks (DESIGN §4.2.2). */
+    var observed: Boolean = false
     var lastUpdated: Long = 0
     var lastRead: Long = 0
     var taskNumber: Int = 0
@@ -98,7 +100,7 @@ class TaskRecord {
         it.id = id; it.name = name; it.slug = slug; it.ticketId = ticketId; it.ticketUrl = ticketUrl
         it.worktreePath = worktreePath; it.branch = branch; it.baseBranch = baseBranch; it.folderId = folderId
         it.agentId = agentId; it.modeId = modeId; it.modelId = modelId; it.effortId = effortId; it.sessionIds = sessionIds.toMutableList(); it.archived = archived
-        it.mainCheckout = mainCheckout; it.adopted = adopted; it.lastUpdated = lastUpdated; it.lastRead = lastRead
+        it.mainCheckout = mainCheckout; it.adopted = adopted; it.observed = observed; it.lastUpdated = lastUpdated; it.lastRead = lastRead
         it.taskNumber = taskNumber; it.setup = setup; it.info = info.toMutableMap(); it.notes = notes
     }
 }

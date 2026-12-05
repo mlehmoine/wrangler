@@ -77,7 +77,7 @@ class NewTaskDialog internal constructor(
     initialFolderId: String?,
 ) : DialogWrapper(project) {
 
-    internal val taskField = JBTextField().apply { emptyText.text = "Task name, or a Linear issue URL" }
+    internal val taskField = JBTextField().apply { emptyText.text = "Task name, or an issue URL (Linear, GitHub, Jira) and optional title" }
     private val nameField = JBTextField()
     internal val branchField = JBTextField()
     internal val worktreeField = JBTextField()

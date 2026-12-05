@@ -7,7 +7,9 @@ import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.openapi.ui.DialogPanel
+import com.intellij.ui.dsl.builder.bindIntText
 import com.intellij.ui.dsl.builder.bindItem
+import com.intellij.ui.dsl.builder.selected
 import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
@@ -25,6 +27,15 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
          * Empty = leave it to the agent.
          */
         var defaultModeId: String = SessionModes.AUTO
+
+        /** Balloons when a task needs you, finishes, or stalls (DESIGN §5.4). */
+        var notify: Boolean = true
+
+        /** Also the operating system's notifications, while the IDE is in the background. */
+        var systemNotify: Boolean = false
+
+        /** Minutes a working agent may go without sending anything before its task shows Stalled; 0 = never. */
+        var stallMinutes: Int = 10
 
         /** Whether agents get the MCP servers in the repository's `.mcp.json` (DESIGN §4.2.1). */
         var passMcpServers: Boolean = true
@@ -149,6 +160,19 @@ class WranglerConfigurable : BoundConfigurable("Wrangler") {
         val agentDefault = SessionMode("", "Agent's default")
         val choices = listOf(agentDefault) + SessionModes.CLAUDE
         return panel {
+            group("Notifications") {
+                lateinit var notify: com.intellij.ui.dsl.builder.Cell<javax.swing.JCheckBox>
+                row {
+                    notify = checkBox("Notify me when a task needs me, finishes, or stalls")
+                        .bindSelected({ settings.state.notify }, { settings.state.notify = it })
+                        .comment("Not for the chat you're looking at.")
+                }
+                row {
+                    checkBox("Also as system notifications while the IDE is in the background")
+                        .bindSelected({ settings.state.systemNotify }, { settings.state.systemNotify = it })
+                        .enabledIf(notify.selected)
+                }
+            }
             group("Chat") {
                 row("Default mode:") {
                     comboBox(choices, textListCellRenderer { it?.name ?: "" })
@@ -165,6 +189,13 @@ class WranglerConfigurable : BoundConfigurable("Wrangler") {
                         .comment("Lets agents drive your Chrome browser, as <code>claude --chrome</code> does in a terminal. " +
                             "Needs the Claude in Chrome extension. Applies to agents started after the change.")
                 }
+                row("Stalled after:") {
+                    intTextField(0..1440)
+                        .bindIntText({ settings.state.stallMinutes }, { settings.state.stallMinutes = it })
+                        .gap(com.intellij.ui.dsl.builder.RightGap.SMALL)
+                    label("minutes without activity")
+                }.rowComment("A working agent that sends nothing for this long shows as Stalled. A long build or test run " +
+                    "can be quiet too. 0 turns this off.")
                 row {
                     checkBox("Give agents the repository's MCP servers (.mcp.json)")
                         .bindSelected({ settings.state.passMcpServers }, { settings.state.passMcpServers = it })

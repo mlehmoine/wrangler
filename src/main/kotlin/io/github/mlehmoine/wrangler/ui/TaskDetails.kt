@@ -32,6 +32,9 @@ object TaskDetails {
             task.setup == SetupState.FAILED -> DetailLine(DetailLine.Kind.WAITING, "Setup failed: see Show Setup Log, or Retry Setup")
             task.setup == SetupState.RUNNING -> DetailLine(DetailLine.Kind.AGENT, "Running the setup script")
             state is SessionState.Starting -> DetailLine(DetailLine.Kind.AGENT, agent.activity ?: "Starting the agent")
+            status == TaskStatus.STALLED -> DetailLine(DetailLine.Kind.WAITING,
+                "No activity for " + elapsed(now - (agent?.lastEventAt ?: now)) + (agent?.activity?.let { " · last: $it" } ?: "") +
+                    ". It may be stuck: check the chat, or Stop it.")
             state is SessionState.Working -> DetailLine(DetailLine.Kind.AGENT,
                 (agent.activity ?: "Thinking") + (agent.turnStartedAt?.let { " · " + elapsed(now - it) } ?: ""))
             status == TaskStatus.DONE_UNREAD -> DetailLine(DetailLine.Kind.WAITING,
@@ -42,6 +45,8 @@ object TaskDetails {
             task.sessionIds.isNotEmpty() -> DetailLine(DetailLine.Kind.AGENT, "Agent not running. Send a message to resume.")
             else -> DetailLine(DetailLine.Kind.AGENT, "No agent yet. Open the chat to start one.")
         }
+
+        if (agent?.observed == true && state?.running == true) lines += DetailLine(DetailLine.Kind.AGENT, "Claude Code in the terminal")
 
         agent?.plan?.let { p ->
             lines += DetailLine(DetailLine.Kind.PLAN,

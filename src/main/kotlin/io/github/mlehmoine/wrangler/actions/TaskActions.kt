@@ -204,6 +204,51 @@ class AdoptWorktreeAction : DumbAwareAction() {
     }
 }
 
+/**
+ * Observed mode (DESIGN §4.2.2): Claude Code you start in the task's terminal reports its status to the task list
+ * through hooks in the worktree's `.claude/settings.local.json`.
+ */
+class WatchTerminalAgentAction : ToggleAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    private fun task(e: AnActionEvent) = e.getData(WranglerDataKeys.TASKS)?.singleOrNull()
+    override fun update(e: AnActionEvent) {
+        super.update(e)
+        val project = e.project
+        val task = task(e)
+        e.presentation.isEnabledAndVisible = project != null && task != null && !task.mainCheckout && !task.archived
+    }
+    override fun isSelected(e: AnActionEvent) = task(e)?.observed == true
+    override fun setSelected(e: AnActionEvent, state: Boolean) {
+        val project = e.project ?: return
+        val task = task(e) ?: return
+        val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
+        ctx.scope.launch {
+            val result = runCatching { if (state) ctx.observed.enable(task) else ctx.observed.disable(task) }
+            withContext(Dispatchers.EDT) {
+                val error = result.exceptionOrNull()
+                when {
+                    error != null -> Messages.showErrorDialog(project, "Couldn't change the hooks in ${io.github.mlehmoine.wrangler.agents.ClaudeHooks.SETTINGS}: ${error.message}", "Watch Claude Code in Terminal")
+                    state -> com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
+                        .createNotification("Watching “${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task.name)}”",
+                            "Claude Code started in this task's worktree now shows its status in the task list. " +
+                                "Already running? Restart it to pick up the hooks.", com.intellij.notification.NotificationType.INFORMATION)
+                        .notify(project)
+                }
+            }
+        }
+    }
+}
+
+/** DESIGN §3.6 rule 6: remove the tasks that are clean, stopped and merged, after confirming the list. */
+class CleanupMergedAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun update(e: AnActionEvent) {
+        val project = e.project
+        e.presentation.isEnabledAndVisible = project != null && !inWorktreeWindow(e) && TaskService.getInstance(project).repoRoot() != null
+    }
+    override fun actionPerformed(e: AnActionEvent) { io.github.mlehmoine.wrangler.ui.CleanupFlow(e.project ?: return).start() }
+}
+
 class RefreshAction : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun actionPerformed(e: AnActionEvent) {

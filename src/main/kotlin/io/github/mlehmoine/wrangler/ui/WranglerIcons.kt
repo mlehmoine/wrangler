@@ -11,6 +11,7 @@ object WranglerIcons {
         TaskStatus.NEEDS_YOU -> AllIcons.General.BalloonWarning
         TaskStatus.DONE_UNREAD -> AllIcons.General.BalloonInformation
         TaskStatus.WORKING -> AnimatedIcon.Default.INSTANCE
+        TaskStatus.STALLED -> AllIcons.Actions.Pause
         TaskStatus.IDLE -> AllIcons.Actions.Checked
         TaskStatus.SETUP_FAILED -> AllIcons.General.Error
         TaskStatus.SETTING_UP -> AnimatedIcon.Default.INSTANCE

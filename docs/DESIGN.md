@@ -559,8 +559,14 @@ For when you run e.g. `claude` yourself in a task's terminal.
   file. **File, not a localhost socket (decided):** no port to manage, nothing listening
   on the network, and events written while the IDE is closed are picked up on reopen.
   That yields Working / Needs you / Idle reliably.
+- *Built:* the **Watch Claude Code in Terminal** task action adds and removes these hooks. The
+  hook command adds a timestamp, and `.claude/settings.local.json` is added to the
+  repository's `info/exclude` when git doesn't already ignore it, so it never blocks Remove.
+  Todo progress comes from `TodoWrite` in `PreToolUse`. A chat Wrangler runs for the task takes
+  precedence over the terminal's status.
 - **Transcript tailing:** read the agent's own JSONL transcript for the worktree to show a
-  read-only conversation and todo progress. Treated as best-effort: format is not a
+  read-only conversation and todo progress. *Built so far:* only the last reply, for the
+  task list; no read-only conversation view yet. Treated as best-effort: format is not a
   public contract, so parsing failures degrade to status-only, never crash.
 - Other agents: status via their hook systems where they exist; otherwise "running /
   exited" from process detection only.
@@ -862,9 +868,11 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 2. **M2 — Managed Claude Code chat.** ACP client, event stream, state machine, chat
    editor tab with messages/tool calls/permissions, resume after restart; main-checkout tasks (§3.8) with document-routed edits.
 3. **M3 — Progress and attention.** Plan/todo tracking, unread state, stalled detection,
-   notifications, status bar widget.
+   notifications, status bar widget. *Done.*
 4. **M4 — Breadth.** Observed mode for hand-launched agents, more agents, more ticket
-   resolvers (GitHub, Jira), bulk cleanup.
+   resolvers (GitHub, Jira), bulk cleanup. *Done, except:* the observed mode's read-only
+   transcript conversation, status for terminal agents other than Claude Code, and
+   "Continue in terminal" / "Take over in chat" (§4.2.3, waiting on the session-id spike).
 
 ---
 

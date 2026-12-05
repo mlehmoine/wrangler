@@ -47,6 +47,12 @@ data class AgentStatus(
     val lastReply: String? = null,
     /** The latest error shown in the chat, when the session failed. */
     val error: String? = null,
+    /** When the agent last sent anything. */
+    val lastEventAt: Long? = null,
+    /** Working, but silent for longer than the stall setting (DESIGN §5.1). */
+    val stalled: Boolean = false,
+    /** From Claude Code running in the task's terminal (observed mode, DESIGN §4.2.2), not a chat Wrangler runs. */
+    val observed: Boolean = false,
 )
 
 data class PlanProgress(val done: Int, val total: Int, val current: String?)
@@ -89,6 +95,9 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val liveSession: AgentSession? get() = session?.takeIf { collector?.isActive == true }
         private val pendingLog = ArrayList<AgentEvent>()
         private var lastTurnEndedAt: Long? = null
+        /** When the live session last sent anything (see [checkStalls]). */
+        @Volatile var lastEventAt: Long = 0
+        @Volatile var stalled = false
 
         @Synchronized
         fun loadHistory(task: TaskRecord) {
@@ -107,6 +116,9 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         fun accept(e: AgentEvent) {
             val s = reducer.apply(e)
             _state.value = s
+            lastEventAt = System.currentTimeMillis()
+            val wasStalled = stalled
+            stalled = false
             val settings = io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance()
             val agent = s.agentId
             if (e is AgentEvent.ModeChanged && e.available != null) {
@@ -140,7 +152,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 is AgentEvent.ToolCallUpdated -> if (e.status?.finished == true) refreshFiles(taskId, s, e.id)
                 else -> {}
             }
-            if (e !is AgentEvent.AssistantDelta && e !is AgentEvent.ThoughtDelta && e !is AgentEvent.Usage) publishStatus(s)
+            if (wasStalled || (e !is AgentEvent.AssistantDelta && e !is AgentEvent.ThoughtDelta && e !is AgentEvent.Usage)) publishStatus(s)
         }
 
         /** The setup card above the conversation; [io.github.mlehmoine.wrangler.setup.SetupService] updates it while setup runs. */
@@ -162,9 +174,32 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 turnStartedAt = st.turnStartedAt,
                 plan = planProgress(st.plan),
                 lastReply = st.items.lastOrNull { it is ChatItem.AssistantMsg }?.let { lastReplyLine((it as ChatItem.AssistantMsg).markdown) },
+                lastEventAt = lastEventAt.takeIf { it > 0 },
+                stalled = stalled,
                 error = (st.session as? SessionState.Ended)?.takeIf { it.reason == EndReason.FAILED }
                     ?.let { ended -> ended.message ?: st.items.lastOrNull { it is ChatItem.SystemNote && it.error }?.let { (it as ChatItem.SystemNote).text } },
             ))
+        }
+    }
+
+    init {
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(STALL_CHECK_MS)
+                checkStalls(System.currentTimeMillis())
+            }
+        }
+    }
+
+    /**
+     * Flags chats that are working but have sent nothing for the stall setting's minutes (DESIGN §5.1), and clears
+     * the flag when the setting changes; any event from the agent clears it too ([TaskChat.accept]).
+     */
+    internal fun checkStalls(now: Long, minutes: Int = io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().state.stallMinutes) {
+        for (chat in chats.values) {
+            val stalled = minutes > 0 && chat.state.value.session is SessionState.Working &&
+                chat.lastEventAt > 0 && now - chat.lastEventAt >= minutes * 60_000L
+            if (stalled != chat.stalled) { chat.stalled = stalled; chat.publishStatus(null) }
         }
     }
 
@@ -533,6 +568,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
          * that doesn't report them.
          */
         private val REPORT_WAIT = 1.seconds
+        private const val STALL_CHECK_MS = 30_000L
 
         internal fun planProgress(plan: List<PlanItem>): PlanProgress? {
             if (plan.isEmpty()) return null

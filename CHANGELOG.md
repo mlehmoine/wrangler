@@ -6,6 +6,12 @@
 
 - Tasks in the main checkout offer agents file access through the IDE: reads see unsaved editor changes, writes land in open editors with undo and Local History, never overwrite edits the agent hasn't seen, and stay inside the project. Used by agents that support ACP file access (Claude Code reads and writes files itself).
 - A task's setup script output streams into a card at the top of its chat, and stays there after a restart.
+- **Stalled** status: a working agent that has sent nothing for 10 minutes (configurable, or off) is flagged in the task list.
+- Notifications when a task needs you, finishes its turn, or stalls; not for the chat you're looking at, and optionally as system notifications while the IDE is in the background.
+- Status bar widget: `Wrangler: 2 need you · 3 working`; click to show the task list.
+- **Watch Claude Code in Terminal** (task menu): Claude Code you start yourself in a task's worktree reports its status, plan and last reply to the task list, through hooks in the worktree's `.claude/settings.local.json`.
+- GitHub issue and Jira issue URLs in the New Task dialog, as with Linear. A title typed after any issue URL names the task.
+- **Clean Up Merged Tasks…** (task list toolbar): removes tasks that are clean, stopped and merged into their base, after you confirm the list.
 - Agents get the MCP servers in the repository's `.mcp.json` (Claude Code already reads it itself). Only in trusted projects, after you approve the file's contents; turn it off in Settings → Tools → Wrangler.
 
 ## [0.1.0]

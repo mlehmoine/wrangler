@@ -64,6 +64,8 @@ class RepoContext internal constructor(
     val tasks: TaskService = TaskService(this)
     val sessions: SessionManager = SessionManager(this)
     val setup: SetupService = SetupService(this)
+    val attention = io.github.mlehmoine.wrangler.ui.AttentionNotifier(this)
+    val observed = io.github.mlehmoine.wrangler.agents.ObservedSessions(this)
 
     /** Open windows on this repository. */
     fun projects(): List<Project> = ProjectManager.getInstance().openProjects
