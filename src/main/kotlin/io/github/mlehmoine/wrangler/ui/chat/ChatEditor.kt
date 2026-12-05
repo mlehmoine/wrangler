@@ -215,15 +215,16 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     private fun updateModes(s: ChatState) {
         updatingModes = true
         try {
-            val modes = s.modes.ifEmpty { SessionModes.CLAUDE }
+            val modes = sessions.availableModes(taskId, s)
             val current = (0 until modeCombo.itemCount).map { modeCombo.getItemAt(it) }
             if (current != modes) { modeCombo.removeAllItems(); modes.forEach(modeCombo::addItem) }
             val selectedId = if (s.session.running && s.currentMode != null) s.currentMode else sessions.preferredMode(taskId)
             modeCombo.selectedItem = modes.firstOrNull { it.id == selectedId }
             modeCombo.isEnabled = true
+            modeCombo.isVisible = modes.isNotEmpty()
             modeCombo.toolTipText = if (s.session.running) "Agent permission mode" else "Permission mode the agent starts in"
 
-            val models = sessions.availableModels(s)
+            val models = sessions.availableModels(taskId, s)
             val shownModels = (0 until modelCombo.itemCount).map { modelCombo.getItemAt(it) }
             if (shownModels != models) { modelCombo.removeAllItems(); models.forEach(modelCombo::addItem) }
             val modelId = if (s.session.running && s.currentModel != null) s.currentModel
@@ -236,7 +237,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
                 selected?.description?.takeIf { selected.id != "default" },
             ).joinToString(": ")
 
-            val efforts = sessions.availableEfforts(s)
+            val efforts = sessions.availableEfforts(taskId, s)
             val shownEfforts = (0 until effortCombo.itemCount).map { effortCombo.getItemAt(it) }
             if (shownEfforts != efforts) { effortCombo.removeAllItems(); efforts.forEach(effortCombo::addItem) }
             val effortId = if (s.session.running && s.currentEffort != null) s.currentEffort

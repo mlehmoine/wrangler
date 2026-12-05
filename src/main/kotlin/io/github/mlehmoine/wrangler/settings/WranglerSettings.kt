@@ -27,13 +27,48 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
         /** Whether Claude Code agents get the Claude in Chrome browser tools. */
         var chrome: ChromeChoice = ChromeChoice.FOLLOW_CLAUDE_CODE
 
-        /** The models the agent offered last time, so a chat can pick one before its agent starts. */
+        /** Claude Code's models and efforts, from before they were remembered per agent ([agents]); read only. */
         @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2)
         var knownModels: MutableList<ModelBean> = mutableListOf()
 
-        /** The effort levels offered last time (they vary by model; empty lists are not remembered). */
         @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2)
         var knownEfforts: MutableList<ModelBean> = mutableListOf()
+
+        /** What each agent offered last time, so a chat can pick before its agent starts. */
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2)
+        var agents: MutableList<AgentMemory> = mutableListOf()
+
+        /** Agents added from the ACP Registry, by registry id. */
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2, elementName = "registryAgent")
+        var registryAgents: MutableList<String> = mutableListOf()
+
+        /** Agents the user configured by command. */
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2)
+        var customAgents: MutableList<CustomAgentBean> = mutableListOf()
+    }
+
+    @com.intellij.util.xmlb.annotations.Tag("agent")
+    class AgentMemory {
+        @com.intellij.util.xmlb.annotations.Attribute var id: String = ""
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2, propertyElementName = "models")
+        var models: MutableList<ModelBean> = mutableListOf()
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2, propertyElementName = "efforts")
+        var efforts: MutableList<ModelBean> = mutableListOf()
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2, propertyElementName = "modes")
+        var modes: MutableList<ModelBean> = mutableListOf()
+    }
+
+    /** An ACP agent started with a command line (Settings → Tools → Wrangler → Agents). */
+    @com.intellij.util.xmlb.annotations.Tag("customAgent")
+    class CustomAgentBean {
+        var name: String = ""
+        var command: String = ""
+        @com.intellij.util.xmlb.annotations.XCollection(style = com.intellij.util.xmlb.annotations.XCollection.Style.v2, elementName = "arg")
+        var args: MutableList<String> = mutableListOf()
+        @com.intellij.util.xmlb.annotations.MapAnnotation(surroundWithTag = false)
+        var env: MutableMap<String, String> = linkedMapOf()
+
+        fun copy() = CustomAgentBean().also { it.name = name; it.command = command; it.args = args.toMutableList(); it.env = LinkedHashMap(env) }
     }
 
     @com.intellij.util.xmlb.annotations.Tag("model")
@@ -43,13 +78,34 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
         var description: String? = null
     }
 
-    var knownModels: List<io.github.mlehmoine.wrangler.agents.SessionModel>
-        get() = state.knownModels.map(::fromBean)
-        set(models) { state.knownModels = models.mapTo(mutableListOf(), ::toBean) }
+    private fun memory(agentId: String): AgentMemory = synchronized(this) {
+        state.agents.firstOrNull { it.id == agentId } ?: AgentMemory().also { it.id = agentId; state.agents += it }
+    }
+    private fun remembered(agentId: String): AgentMemory? = synchronized(this) { state.agents.firstOrNull { it.id == agentId } }
+    private val legacyAgent = io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter.ID
 
-    var knownEfforts: List<io.github.mlehmoine.wrangler.agents.SessionModel>
-        get() = state.knownEfforts.map(::fromBean)
-        set(efforts) { state.knownEfforts = efforts.mapTo(mutableListOf(), ::toBean) }
+    fun knownModels(agentId: String): List<io.github.mlehmoine.wrangler.agents.SessionModel> =
+        (remembered(agentId)?.models?.takeIf { it.isNotEmpty() } ?: state.knownModels.takeIf { agentId == legacyAgent }.orEmpty()).map(::fromBean)
+
+    fun rememberModels(agentId: String, models: List<io.github.mlehmoine.wrangler.agents.SessionModel>) {
+        memory(agentId).models = models.mapTo(mutableListOf(), ::toBean)
+    }
+
+    fun knownEfforts(agentId: String): List<io.github.mlehmoine.wrangler.agents.SessionModel> =
+        (remembered(agentId)?.efforts?.takeIf { it.isNotEmpty() } ?: state.knownEfforts.takeIf { agentId == legacyAgent }.orEmpty()).map(::fromBean)
+
+    fun rememberEfforts(agentId: String, efforts: List<io.github.mlehmoine.wrangler.agents.SessionModel>) {
+        memory(agentId).efforts = efforts.mapTo(mutableListOf(), ::toBean)
+    }
+
+    /** The modes [agentId] offered last time; Claude Code's are known before it ever runs. */
+    fun knownModes(agentId: String): List<SessionMode> =
+        remembered(agentId)?.modes?.takeIf { it.isNotEmpty() }?.map { SessionMode(it.id, it.name, it.description) }
+            ?: SessionModes.CLAUDE.takeIf { agentId == legacyAgent }.orEmpty()
+
+    fun rememberModes(agentId: String, modes: List<SessionMode>) {
+        memory(agentId).modes = modes.mapTo(mutableListOf()) { m -> ModelBean().also { it.id = m.id; it.name = m.name; it.description = m.description } }
+    }
 
     private fun fromBean(b: ModelBean) = io.github.mlehmoine.wrangler.agents.SessionModel(b.id, b.name, b.description)
     private fun toBean(m: io.github.mlehmoine.wrangler.agents.SessionModel) = ModelBean().also { it.id = m.id; it.name = m.name; it.description = m.description }
@@ -85,8 +141,8 @@ class WranglerConfigurable : BoundConfigurable("Wrangler") {
                             { choices.firstOrNull { it.id == settings.state.defaultModeId } ?: agentDefault },
                             { settings.state.defaultModeId = it?.id.orEmpty() },
                         )
-                        .comment("The permission mode new chats start in. Each chat can pick its own mode in its header; " +
-                            "that choice is kept for the chat and wins over this default.")
+                        .comment("The permission mode new chats start in, for agents that offer it. Each chat can pick its own " +
+                            "mode in its header; that choice is kept for the chat and wins over this default.")
                 }
                 row("Claude in Chrome:") {
                     comboBox(WranglerSettings.ChromeChoice.entries, textListCellRenderer { it?.label ?: "" })

@@ -93,15 +93,20 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         fun accept(e: AgentEvent) {
             val s = reducer.apply(e)
             _state.value = s
-            if (e is AgentEvent.ModeChanged && e.available != null) modesReportedBy.value = session?.sessionId
+            val settings = io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance()
+            val agent = s.agentId
+            if (e is AgentEvent.ModeChanged && e.available != null) {
+                modesReportedBy.value = session?.sessionId
+                if (agent != null && e.available.isNotEmpty()) settings.rememberModes(agent, e.available)
+            }
             if (e is AgentEvent.ModelChanged && !e.available.isNullOrEmpty()) {
                 modelsReportedBy.value = session?.sessionId
-                io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().knownModels = e.available
+                if (agent != null) settings.rememberModels(agent, e.available)
             }
             if (e is AgentEvent.EffortChanged && e.available != null) {
                 effortsReportedBy.value = session?.sessionId
                 effortReports.value++
-                if (e.available.isNotEmpty()) io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().knownEfforts = e.available
+                if (agent != null && e.available.isNotEmpty()) settings.rememberEfforts(agent, e.available)
             }
             session?.sessionId?.let { sid ->
                 synchronized(pendingLog) {
@@ -228,10 +233,27 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
 
     fun preferredEffort(taskId: String): String? = tasks.model.value.task(taskId)?.effortId
 
+    /**
+     * The agent a chat's controls are about: the running one, else the one its next session will start. When the
+     * chat switched agents, the previous session's lists no longer apply.
+     */
+    fun nextAgentId(taskId: String, state: ChatState): String =
+        if (state.session.running) state.agentId ?: agentIdOf(taskId) else agentIdOf(taskId)
+
+    private fun agentIdOf(taskId: String): String =
+        tasks.model.value.task(taskId)?.agentId?.takeIf { it.isNotBlank() } ?: AgentRegistry.find(null)?.id ?: ClaudeCodeAdapter.ID
+
+    private fun sameAgent(taskId: String, state: ChatState) = state.session.running || state.agentId == null || state.agentId == agentIdOf(taskId)
+
     /** Effort levels a chat can choose from: what its model offers, else (before a session) what was offered last time. */
-    fun availableEfforts(state: ChatState): List<SessionModel> =
-        if (state.session.running || state.efforts.isNotEmpty() || state.currentModel != null) state.efforts
-        else io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().knownEfforts
+    fun availableEfforts(taskId: String, state: ChatState): List<SessionModel> =
+        if (sameAgent(taskId, state) && (state.session.running || state.efforts.isNotEmpty() || state.currentModel != null)) state.efforts
+        else io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().knownEfforts(nextAgentId(taskId, state))
+
+    /** Modes a chat can choose from: its session's, else what its next agent offered last time. */
+    fun availableModes(taskId: String, state: ChatState): List<SessionMode> =
+        state.modes.takeIf { it.isNotEmpty() && sameAgent(taskId, state) }
+            ?: io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().knownModes(nextAgentId(taskId, state))
 
     private suspend fun applyPreferredEffort(taskId: String, chat: TaskChat, session: AgentSession) {
         val wanted = preferredEffort(taskId) ?: return
@@ -256,8 +278,9 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     fun preferredModel(taskId: String): String? = tasks.model.value.task(taskId)?.modelId
 
     /** Models a chat can choose from: what its session reported, else what an agent offered last time. */
-    fun availableModels(state: ChatState): List<SessionModel> =
-        state.models.ifEmpty { io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().knownModels }
+    fun availableModels(taskId: String, state: ChatState): List<SessionModel> =
+        state.models.takeIf { it.isNotEmpty() && sameAgent(taskId, state) }
+            ?: io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().knownModels(nextAgentId(taskId, state))
 
     private suspend fun applyPreferredModel(taskId: String, chat: TaskChat, session: AgentSession) {
         val wanted = preferredModel(taskId) ?: return
@@ -334,7 +357,14 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             (adapter.availability() as? Availability.Unavailable)?.let {
                 chat.accept(AgentEvent.Error(it.reason, recoverable = false)); return@withLock null
             }
-            val spec = SessionSpec(Path.of(task.worktreePath), clientFileOps = null) // TODO(M2): document-routed fs for main checkout
+            val spec = SessionSpec(
+                Path.of(task.worktreePath), clientFileOps = null, // TODO(M2): document-routed fs for main checkout
+                progress = { text ->
+                    chat.accept(AgentEvent.Note(text))
+                    tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, text))
+                },
+                signIn = { request -> io.github.mlehmoine.wrangler.ui.AgentSignIn.choose(ctx.projectFor(task.worktreePath), request, task.worktreePath) },
+            )
             tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, "Starting ${adapter.displayName}"))
             // Only resume a session that belongs to this agent; after switching agents, start fresh.
             val lastAgent = chat.state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
@@ -343,12 +373,18 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 if (resumeId != null) {
                     try {
                         adapter.resume(spec, resumeId, scope)
+                    } catch (e: SignInNeeded) {
+                        throw e
                     } catch (e: Exception) {
                         LOG.info("Resume of $resumeId failed, starting a new session", e)
                         chat.accept(AgentEvent.Note("Couldn't resume the previous session (${e.message}); starting a new one."))
                         adapter.start(spec, scope)
                     }
                 } else adapter.start(spec, scope)
+            } catch (e: SignInNeeded) {
+                chat.accept(AgentEvent.Note(e.message ?: "${adapter.displayName} needs you to sign in."))
+                chat.publishStatus(null)
+                return@withLock null
             } catch (e: Exception) {
                 LOG.warn("Agent failed to start", e)
                 chat.accept(AgentEvent.Error("${adapter.displayName} failed to start: ${e.message}", recoverable = false))

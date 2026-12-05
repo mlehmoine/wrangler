@@ -2,16 +2,13 @@ package io.github.mlehmoine.wrangler.agents
 
 import com.intellij.openapi.diagnostic.logger
 import io.github.mlehmoine.wrangler.agents.acp.AcpCommand
-import io.github.mlehmoine.wrangler.agents.acp.AcpSession
-import io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import io.github.mlehmoine.wrangler.settings.WranglerSettings
 
 /**
  * Agents the user already configured for JetBrains AI / Air in `~/.jetbrains/acp.json` (DESIGN §4.2.1,
@@ -48,37 +45,32 @@ object AcpJsonAgents {
 }
 
 /** An agent from acp.json, launched exactly as configured there. */
-class AcpJsonAgent(val name: String, val command: AcpCommand) : AgentAdapter {
+class AcpJsonAgent(val name: String, val command: AcpCommand) : CommandAgent() {
     override val id = AcpJsonAgents.ID_PREFIX + name
     override val displayName = "$name (acp.json)"
 
     override fun availability(): Availability =
-        if (resolve(command.command) != null) Availability.Available
+        if (exe() != null) Availability.Available
         else Availability.Unavailable("“$name” in ~/.jetbrains/acp.json: command not found: ${command.command}")
 
-    override suspend fun start(spec: SessionSpec, scope: CoroutineScope): AgentSession = launch(spec, scope, null)
-    override suspend fun resume(spec: SessionSpec, sessionId: String, scope: CoroutineScope): AgentSession = launch(spec, scope, sessionId)
+    override fun command(progress: (String) -> Unit): AcpCommand =
+        command.copy(command = (exe() ?: error((availability() as Availability.Unavailable).reason)).toString())
 
-    private suspend fun launch(spec: SessionSpec, scope: CoroutineScope, resumeId: String?): AgentSession {
-        val exe = resolve(command.command) ?: error((availability() as Availability.Unavailable).reason)
-        // Shell env first, then the entry's own env (e.g. its PATH) wins, as JetBrains AI does. Claude in Chrome
-        // follows Wrangler's setting for Claude entries; other agents ignore the variable, and an entry can override it.
-        val env = ClaudeCodeAdapter.shellEnv() + ClaudeCodeAdapter.chromeEnv(ClaudeCodeAdapter.chromeEnabled())
-        return AcpSession.launch(command.copy(command = exe.toString()), spec.workingDir, env, scope,
-            spec.clientFileOps, resumeId, agentId = id)
-    }
-
-    private fun resolve(cmd: String): Path? {
-        val p = Path.of(cmd)
-        if (p.isAbsolute) return p.takeIf { Files.isExecutable(it) }
-        val path = command.env["PATH"] ?: ClaudeCodeAdapter.shellEnv()["PATH"] ?: return null
-        return path.split(File.pathSeparator).map { Path.of(it, cmd) }.firstOrNull { Files.isExecutable(it) }
-    }
+    private fun exe() = resolve(command.command, command.env["PATH"])
 }
 
-/** All agents: built-in adapters (extension point) first, then acp.json entries. */
+/**
+ * All agents: built-in adapters (extension point) first, then ACP Registry agents and custom agents added in
+ * Settings, then acp.json entries.
+ */
 object AgentRegistry {
-    fun all(): List<AgentAdapter> = AgentAdapter.EP_NAME.extensionList + AcpJsonAgents.load()
+    fun all(): List<AgentAdapter> {
+        val settings = WranglerSettings.getInstance().state
+        return AgentAdapter.EP_NAME.extensionList +
+            settings.registryAgents.map { RegistryAgentAdapter(it) } +
+            settings.customAgents.filter { it.name.isNotBlank() }.map { CustomAgentAdapter(it.copy()) } +
+            AcpJsonAgents.load()
+    }
 
     /** The agent with [id], else the built-in default (Claude Code). */
     fun find(id: String?): AgentAdapter? = all().let { list -> list.firstOrNull { it.id == id } ?: list.firstOrNull() }

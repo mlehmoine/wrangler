@@ -469,11 +469,29 @@ JSON-RPC 2.0, newline-delimited over stdin/stdout; stderr captured to the sessio
 One process per session. Wrangler implements the ACP *client* side in Kotlin (thin: it's
 JSON-RPC + typed messages; use kotlinx.serialization, no Node dependency in Wrangler itself).
 
-**Agent discovery.** An agent is `{id, name, command, args, env}`. Sources, merged:
-1. Wrangler's built-in default: **Claude Code only** in v1 (decided). The adapter plug-in
-   point exists, but no other agent is shipped or tested until there's a real need.
-2. `~/.jetbrains/acp.json` — agents the user already configured for JetBrains AI Assistant.
-3. Wrangler settings (per-app, overridable per-project).
+**Agent discovery.** An agent is `{id, name, command, args, env}`. Sources, listed in this order:
+1. Built in: **Claude Code** (`claude-code`), with Wrangler's own Claude settings (Claude in Chrome).
+2. **ACP Registry** agents the user added in Settings → Tools → Wrangler → Agents (`registry:<id>`).
+   The registry's `registry.json` is cached in `<system>/wrangler/acp-registry.json` and refreshed
+   in the background once a day, so agents start offline. Each launch uses the version the cached
+   registry lists. A binary distribution for the current platform is preferred, since it needs no
+   runtime. It is downloaded to `<system>/wrangler/agents/<id>/<version>/`, checked against the
+   registry's SHA-256 when given, and unpacked (zip, or tar via the system `tar`). The previous
+   version is kept for chats still running it. Otherwise `npx -y <package>` or `uvx <package>`. The
+   registry's Claude entry (`claude-acp`) is hidden: the built-in adapter covers it.
+3. **Custom** agents: a name, command, arguments and environment, set in the same page (`custom:<name>`).
+4. `~/.jetbrains/acp.json` — agents the user already configured for JetBrains AI Assistant.
+
+**Sign-in.** When `session/new` (or resume) fails with ACP's `auth_required` (-32000) and the agent
+listed `authMethods` in `initialize`, Wrangler asks which method to use. An `agent` method is
+completed with `authenticate { methodId }`, then the session is created again. A `terminal`
+method runs the agent's own command with the method's `args` in an IDE terminal, and an `env_var`
+method names the variables to set. Both end the attempt with a note to send the message again,
+because the agent must restart to see the result.
+
+**Per-agent memory.** The modes, models and effort levels an agent reports are remembered per
+agent id (app settings), so a chat's menus are right before its agent starts, including after
+switching agents. Claude Code's modes are known before it first runs.
 Reusing the JetBrains platform's own internal ACP client is *not* planned: it isn't a public
 API and would tie us to its UI decisions.
 

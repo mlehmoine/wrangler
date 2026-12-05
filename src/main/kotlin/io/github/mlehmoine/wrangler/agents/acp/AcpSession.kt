@@ -42,6 +42,9 @@ class AcpSession private constructor(
     private val fileOps: ClientFileOps?,
     private val workingDir: Path,
     private val agentId: String,
+    private val agentName: String = agentId,
+    private val signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
+    private val command: AcpCommand? = null,
 ) : AgentSession {
     private val channel = Channel<AgentEvent>(Channel.UNLIMITED)
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
@@ -214,6 +217,33 @@ class AcpSession private constructor(
         if (version != PROTOCOL_VERSION)
             throw RpcException(-32603, "Agent incompatible: it speaks ACP protocol version $version, Wrangler speaks $PROTOCOL_VERSION")
         agentCapabilities = result["agentCapabilities"] as? JsonObject ?: JsonObject(emptyMap())
+        authMethods = AcpUpdates.authMethods(result["authMethods"])
+    }
+
+    private var authMethods: List<io.github.mlehmoine.wrangler.agents.AuthMethod> = emptyList()
+
+    /**
+     * Runs [block]; when the agent answers that the user must sign in first (ACP `auth_required`), asks which way,
+     * signs in, and runs [block] once more. A sign-in done outside the agent (terminal, environment variable)
+     * ends with [io.github.mlehmoine.wrangler.agents.SignInNeeded]: the agent must restart to see it.
+     */
+    private suspend fun <T> withSignIn(block: suspend () -> T): T {
+        try {
+            return block()
+        } catch (e: RpcException) {
+            if (e.code != AUTH_REQUIRED || authMethods.isEmpty() || signIn == null) throw e
+        }
+        val request = io.github.mlehmoine.wrangler.agents.SignInRequest(
+            agentName, authMethods, command?.let { listOf(it.command) + it.args }.orEmpty(), command?.env.orEmpty())
+        val method = signIn.invoke(request) ?: throw io.github.mlehmoine.wrangler.agents.SignInNeeded("$agentName needs you to sign in.")
+        when (method.type) {
+            "terminal" -> throw io.github.mlehmoine.wrangler.agents.SignInNeeded(
+                "Finish signing in to $agentName in the terminal, then send your message again.")
+            "env_var" -> throw io.github.mlehmoine.wrangler.agents.SignInNeeded(
+                "Set ${method.vars.joinToString(", ")} for $agentName (in Settings → Tools → Wrangler → Agents, or your shell profile), then send your message again.")
+        }
+        rpc.request("authenticate", buildJsonObject { put("methodId", method.id) })
+        return block()
     }
 
     private fun sessionParams() = buildJsonObject {
@@ -249,6 +279,8 @@ class AcpSession private constructor(
 
     companion object {
         const val PROTOCOL_VERSION = 1
+        /** ACP's `auth_required` error code. */
+        const val AUTH_REQUIRED = -32000
 
         /** Spawns [cmd] in [cwd] and opens a new session, or resumes [resumeId]. */
         suspend fun launch(
@@ -260,12 +292,14 @@ class AcpSession private constructor(
             resumeId: String? = null,
             agentId: String,
             onStderr: (String) -> Unit = {},
+            agentName: String = agentId,
+            signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
         ): AcpSession = withContext(Dispatchers.IO) {
             val process = ProcessBuilder(listOf(cmd.command) + cmd.args)
                 .directory(cwd.toFile())
                 .also { it.environment().putAll(environment); it.environment().putAll(cmd.env) }
                 .start()
-            val session = AcpSession(process, scope, fileOps, cwd, agentId)
+            val session = AcpSession(process, scope, fileOps, cwd, agentId, agentName, signIn, cmd)
             // Project closed / plugin unloaded: never leave agent processes behind.
             scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { if (process.isAlive) ScriptRunner.killTree(process) }
             scope.launch(Dispatchers.IO) {
@@ -292,7 +326,8 @@ class AcpSession private constructor(
         suspend fun connect(
             input: java.io.InputStream, output: java.io.OutputStream, cwd: Path, scope: CoroutineScope,
             fileOps: ClientFileOps? = null, resumeId: String? = null, agentId: String = "test",
-        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId).also { it.open(input, output, resumeId) }
+            signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
+        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId, signIn = signIn).also { it.open(input, output, resumeId) }
     }
 
     private suspend fun open(input: java.io.InputStream, output: java.io.OutputStream, resumeId: String?) {
@@ -305,6 +340,6 @@ class AcpSession private constructor(
         )
         rpc.start()
         initialize()
-        if (resumeId != null) reattach(resumeId) else newSession()
+        withSignIn { if (resumeId != null) reattach(resumeId) else newSession() }
     }
 }

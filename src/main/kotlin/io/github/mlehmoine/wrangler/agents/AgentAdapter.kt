@@ -5,7 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import java.nio.file.Path
 
-/** Agent adapter SPI (DESIGN §4.1). Claude Code is the only one shipped in v1. */
+/** Agent adapter SPI (DESIGN §4.1): Claude Code built in, plus ACP Registry, custom and acp.json agents (AgentRegistry). */
 interface AgentAdapter {
     val id: String
     val displayName: String
@@ -29,7 +29,31 @@ data class SessionSpec(
     val workingDir: Path,
     /** Main-checkout tasks route file reads/writes through IDE documents (DESIGN §3.8). */
     val clientFileOps: ClientFileOps? = null,
+    /** Progress before the session exists, such as downloading the agent. */
+    val progress: (String) -> Unit = {},
+    /** Asked when the agent says the user must sign in first; null = report the error. */
+    val signIn: (suspend (SignInRequest) -> AuthMethod?)? = null,
 )
+
+/** A way to sign in that an agent offers (ACP `authMethods`). */
+data class AuthMethod(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+    /** `agent` (the agent signs in itself, e.g. in a browser), `terminal` (run the agent in a terminal) or `env_var`. */
+    val type: String = "agent",
+    /** For `terminal`: arguments for the agent's own command, and extra environment. */
+    val args: List<String> = emptyList(),
+    val env: Map<String, String> = emptyMap(),
+    /** For `env_var`: the variables to set. */
+    val vars: List<String> = emptyList(),
+)
+
+/** The agent needs a sign-in: its methods, and the command that started it (for `terminal` sign-in). */
+data class SignInRequest(val agentName: String, val methods: List<AuthMethod>, val command: List<String>, val env: Map<String, String>)
+
+/** The user chose not to sign in, or must finish elsewhere (a terminal, an environment variable) and try again. */
+class SignInNeeded(message: String) : Exception(message)
 
 /** Client-side file operations offered to the agent (ACP `fs/read_text_file`, `fs/write_text_file`). */
 interface ClientFileOps {

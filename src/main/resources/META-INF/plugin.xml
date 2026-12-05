@@ -46,6 +46,8 @@
         <postStartupActivity implementation="io.github.mlehmoine.wrangler.tasks.WranglerStartupActivity"/>
         <applicationConfigurable parentId="tools" id="io.github.mlehmoine.wrangler.settings" displayName="Wrangler"
                                  instance="io.github.mlehmoine.wrangler.settings.WranglerConfigurable"/>
+        <applicationConfigurable parentId="io.github.mlehmoine.wrangler.settings" id="io.github.mlehmoine.wrangler.settings.agents"
+                                 displayName="Agents" instance="io.github.mlehmoine.wrangler.settings.AgentsConfigurable"/>
         <fileEditorProvider implementation="io.github.mlehmoine.wrangler.ui.chat.ChatEditorProvider"/>
         <fileEditorProvider implementation="io.github.mlehmoine.wrangler.ui.WorktreeChangesEditorProvider"/>
         <editorTabTitleProvider implementation="io.github.mlehmoine.wrangler.ui.chat.ChatTabTitleProvider"/>

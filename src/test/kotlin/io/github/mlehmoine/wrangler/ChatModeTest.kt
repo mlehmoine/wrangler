@@ -92,8 +92,7 @@ class ChatModeTest : BasePlatformTestCase() {
         try {
             runBlocking { withTimeout(10_000) { sessions.stopNow(task.id) } }
             WranglerSettings.getInstance().state.defaultModeId = SessionModes.AUTO
-            WranglerSettings.getInstance().knownModels = emptyList()
-            WranglerSettings.getInstance().knownEfforts = emptyList()
+            WranglerSettings.getInstance().state.agents.removeIf { it.id == "fake" }
         } finally {
             super.tearDown()
         }
@@ -157,7 +156,8 @@ class ChatModeTest : BasePlatformTestCase() {
         assertEquals("default", currentModel("default"))     // agent's default: no switch
         assertEquals(emptyList<String>(), fake.modelSwitches)
         assertEquals("Default (Opus 5.5)", sessions.chat(task.id).state.value.models.first().label)
-        assertEquals(MODELS, WranglerSettings.getInstance().knownModels)   // remembered for chats that haven't started
+        assertEquals(MODELS, WranglerSettings.getInstance().knownModels("fake"))   // remembered for chats that haven't started
+        assertEquals(emptyList<io.github.mlehmoine.wrangler.agents.SessionModel>(), WranglerSettings.getInstance().knownModels("other-agent"))
 
         runBlocking { sessions.setModel(task.id, "sonnet").join() }     // while running: applied now
         assertEquals("sonnet", currentModel("sonnet"))
@@ -190,12 +190,12 @@ class ChatModeTest : BasePlatformTestCase() {
 
         runBlocking { sessions.setModel(task.id, "haiku").join() }      // a model without effort levels
         assertEquals(null, currentEffort(null))
-        assertEquals(emptyList<io.github.mlehmoine.wrangler.agents.SessionModel>(), sessions.availableEfforts(sessions.chat(task.id).state.value))
+        assertEquals(emptyList<io.github.mlehmoine.wrangler.agents.SessionModel>(), sessions.availableEfforts(task.id, sessions.chat(task.id).state.value))
         assertEquals(listOf("high", "high"), fake.effortSwitches)
 
         runBlocking { sessions.setModel(task.id, "sonnet").join() }     // back to one with levels: re-applied
         assertEquals(listOf("high", "high", "high"), fake.effortSwitches)
-        assertEquals(EFFORTS, WranglerSettings.getInstance().knownEfforts)   // empty lists aren't remembered
+        assertEquals(EFFORTS, WranglerSettings.getInstance().knownEfforts("fake"))   // empty lists aren't remembered
     }
 
     fun testModelAndEffortChosenBeforeStartAreAppliedInOrder() {

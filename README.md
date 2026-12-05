@@ -9,8 +9,9 @@ project window or from the worktree's own window. See [docs/DESIGN.md](docs/DESI
 - **JDK 25.** The 2026.2 platform is compiled for Java 25. Gradle picks it up through the Kotlin
   toolchain (`jvmToolchain(25)`), so any installed JDK 25 works.
 - **git** on your `PATH`. The plugin and the integration tests run the git CLI.
-- **Node.js / `npx`** on your login-shell `PATH`, only for chatting with an agent. Wrangler launches
-  `@agentclientprotocol/claude-agent-acp` through `npx` and uses your Claude login.
+- **Node.js / `npx`** on your login-shell `PATH`, for Claude Code and other npm-based agents. Wrangler
+  launches `@agentclientprotocol/claude-agent-acp` through `npx` and uses your Claude login. Agents
+  from the ACP Registry may need `npx` or `uvx`, or nothing (binaries are downloaded).
 
 Everything else, including the Gradle wrapper and the IntelliJ IDEA 2026.2.5 SDK, is downloaded on
 the first build. The plugin targets IntelliJ 2026.2 and later.
@@ -57,9 +58,30 @@ Wrangler has two places for configuration:
 
 The model and effort level are chosen per chat, in the chat header. Wrangler remembers each chat's choice.
 
-**Agents.** Claude Code is built in and uses your existing Claude Code login, so there is nothing to
-configure. Wrangler also lists the agents in `~/.jetbrains/acp.json`, the file JetBrains AI Assistant
-uses, so an agent you've set up there shows up in the New Task dialog's Agent list.
+### Agents
+
+Each task chats with one coding agent, chosen in the New Task dialog or the chat header. Wrangler talks
+to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so any ACP agent
+works. Manage them in **Settings → Tools → Wrangler → Agents**:
+
+- **Claude Code** is built in. It uses your existing Claude Code login, so there's nothing to configure.
+- **From the ACP Registry.** Click **+ → From ACP Registry…** to add agents from the
+  [ACP Registry](https://agentclientprotocol.com/registry), such as Gemini CLI, Codex, GitHub Copilot,
+  OpenCode or goose. Wrangler runs the version the registry currently lists. Agents shipped as
+  binaries are downloaded the first time each version runs, and checked against the registry's
+  checksum when it has one. npm and Python agents run through `npx` (Node.js) or `uvx` (uv), which must
+  be on your shell `PATH`.
+- **Custom command.** Click **+ → Custom Command…** for any other ACP agent: give it a name, the command,
+  arguments and environment variables (an API key, for example).
+- **`~/.jetbrains/acp.json`.** Agents you set up for JetBrains AI Assistant are listed too.
+
+**Signing in.** If an agent needs you to sign in, Wrangler asks how, using the options the agent offers.
+Some agents sign in themselves, often in your browser. Others run their login in an IDE terminal, or need
+an environment variable such as an API key. For those last two, finish the sign-in, then send your
+message again.
+
+The chat header shows the modes, models and effort levels the agent offers. Before an agent's first
+chat, Wrangler doesn't know them yet, so the menus fill in once it starts.
 
 ### Worktrees
 
@@ -167,6 +189,8 @@ The tests run headlessly on the IntelliJ test framework (JUnit 4):
 | `NewTaskDialogTest`, `ChatEditorTest` | The real Swing dialog and Compose chat editor, built headlessly |
 | `ChatModeTest` | Chat permission modes: the Settings default, per-chat choices, re-applying them to new sessions (with a fake agent) |
 | `AgentsTest`, `AcpReplayTest` | Agent protocol handling, replaying recorded ACP sessions from `src/test/resources/acp/` |
+| `AgentRegistryTest` | ACP Registry agents: the registry format, downloads and checksums, signing in |
+| `FartImportTest` | Moving from Fart: importing its tasks, `.fart.json`, `FART_*` variables |
 | `LiveAgentTest` | The real Claude Code agent. **Skipped by default** (see below) |
 
 Run a single class or method:
