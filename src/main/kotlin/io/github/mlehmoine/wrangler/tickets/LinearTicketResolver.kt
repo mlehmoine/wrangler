@@ -1,0 +1,38 @@
+package io.github.mlehmoine.wrangler.tickets
+
+import java.net.URI
+
+/**
+ * Parses Linear issue URLs without any API call:
+ * `https://linear.app/<workspace>/issue/ENG-123/fix-login-redirect` → `ENG-123`, "Fix login redirect".
+ *
+ * The title slug is optional in Linear URLs; when absent the title is empty.
+ * (DESIGN "still to verify": Linear's current URL format.)
+ */
+class LinearTicketResolver : TicketResolver {
+    override fun resolve(input: String): Ticket? {
+        val uri = runCatching { URI(input.trim()) }.getOrNull() ?: return null
+        if (uri.scheme !in setOf("http", "https")) return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host != "linear.app" && !host.endsWith(".linear.app")) return null
+
+        val parts = (uri.path ?: "").split('/').filter { it.isNotEmpty() }
+        val issueIdx = parts.indexOf("issue")
+        if (issueIdx < 0 || issueIdx + 1 >= parts.size) return null
+        val id = parts[issueIdx + 1].uppercase()
+        if (!ID.matches(id)) return null
+
+        val title = parts.getOrNull(issueIdx + 2)
+            ?.split('-')
+            ?.filter { it.isNotEmpty() }
+            ?.joinToString(" ")
+            ?.replaceFirstChar { it.uppercase() }
+            .orEmpty()
+        val canonical = "https://linear.app/" + parts.take(issueIdx + 3).joinToString("/")
+        return Ticket(id, title, canonical)
+    }
+
+    private companion object {
+        val ID = Regex("[A-Z][A-Z0-9]*-[0-9]+")
+    }
+}

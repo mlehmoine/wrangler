@@ -1,0 +1,344 @@
+package io.github.mlehmoine.wrangler.ui.chat
+
+import androidx.compose.runtime.mutableStateOf
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.fileEditor.FileEditorState
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.fileTypes.PlainTextFileType
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.ComboBox
+import com.intellij.openapi.util.UserDataHolderBase
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.ui.EditorTextField
+import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
+import com.intellij.ui.components.JBLabel
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
+import io.github.mlehmoine.wrangler.actions.WranglerActions
+import io.github.mlehmoine.wrangler.agents.SessionManager
+import io.github.mlehmoine.wrangler.agents.SessionMode
+import io.github.mlehmoine.wrangler.agents.SessionModes
+import io.github.mlehmoine.wrangler.agents.SessionModel
+import io.github.mlehmoine.wrangler.agents.SessionState
+import io.github.mlehmoine.wrangler.tasks.WranglerModel
+import io.github.mlehmoine.wrangler.tasks.TaskRecord
+import io.github.mlehmoine.wrangler.tasks.TaskService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.launch
+import org.jetbrains.jewel.bridge.JewelComposePanel
+import java.awt.BorderLayout
+import java.awt.FlowLayout
+import java.awt.event.KeyEvent
+import java.beans.PropertyChangeListener
+import java.nio.file.Path
+import javax.swing.JButton
+import javax.swing.JComponent
+import javax.swing.JPanel
+import javax.swing.KeyStroke
+
+/**
+ * A task's chat (DESIGN §6.2/§6.3): Swing outside (header, prompt box), Compose/Jewel transcript inside.
+ * No Swing is nested inside Compose.
+ */
+class ChatEditor(private val project: Project, private val file: ChatVirtualFile) : UserDataHolderBase(), FileEditor {
+    private val taskId = file.taskId
+    private val sessions = SessionManager.getInstance(project)
+    private val tasks = TaskService.getInstance(project)
+    private val chat = sessions.chat(taskId)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
+
+    /** Compose reads this; updated from the session flow at most ~30×/s (DESIGN §6.3 throttling). */
+    private val chatState = mutableStateOf(chat.state.value)
+
+    private val title = JBLabel().apply { font = JBUI.Fonts.label().asBold() }
+    private val subtitle = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+    private val statusLabel = JBLabel()
+    private val modeCombo = ComboBox<SessionMode>().apply {
+        renderer = textListCellRenderer { it?.name ?: "" }
+        toolTipText = "Agent permission mode"
+    }
+    private var updatingModes = false
+    /** Effort (thinking) level; the levels depend on the model, and the menu hides when the model has none. */
+    private val effortCombo = ComboBox<SessionModel>().apply {
+        // Closed, it reads "Effort: High"; the open list shows just the level names.
+        renderer = com.intellij.ui.SimpleListCellRenderer.create { label, value, index ->
+            label.text = when {
+                value == null -> ""
+                index == -1 -> "Effort: ${value.name}"
+                else -> value.name
+            }
+        }
+    }
+    /** The model in use (or that the next session starts with); any offered model can be picked at any time. */
+    private val modelCombo = ComboBox<SessionModel>().apply {
+        renderer = textListCellRenderer { it?.label ?: "" }
+        toolTipText = "Model"
+    }
+    /** Which agent the next session uses; switchable only while no agent is running. */
+    private val agentCombo = ComboBox<Pair<String, String>>().apply {
+        renderer = textListCellRenderer { it?.second ?: "" }
+        toolTipText = "Agent for this task (change it while the agent is stopped)"
+    }
+    /** The agent's login, e.g. "Claude Team"; warns when it isn't a subscription login. */
+    private val accountLabel = JBLabel()
+    private var updatingAgents = false
+    private val prompt = EditorTextField("", project, PlainTextFileType.INSTANCE).apply {
+        setOneLineMode(false)
+        setPlaceholder("Message the agent — Enter to send, Shift+Enter for a new line")
+        setShowPlaceholderWhenFocused(true)
+        addSettingsProvider { it.settings.isUseSoftWraps = true; it.setVerticalScrollbarVisible(true) }
+    }
+    private val sendButton = JButton("Send", AllIcons.Actions.Execute)
+    private val stopButton = JButton("Interrupt", AllIcons.Actions.Suspend)
+
+    private val root = JPanel(BorderLayout())
+
+    /** Focus moving into this chat (the message box, the transcript) means you're reading it. */
+    internal val focusWatcher = java.beans.PropertyChangeListener { e ->
+        val owner = e.newValue as? java.awt.Component ?: return@PropertyChangeListener
+        if (javax.swing.SwingUtilities.isDescendingFrom(owner, root)) markReadIfUnread()
+    }
+
+    private var lastSession: SessionState? = null
+
+
+    init {
+        val header = JPanel(BorderLayout()).apply {
+            border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(JBUI.CurrentTheme.ToolWindow.headerBorderBackground()), JBUI.Borders.empty(6, 10))
+            add(JPanel(BorderLayout()).apply { isOpaque = false; add(title, BorderLayout.NORTH); add(subtitle, BorderLayout.SOUTH) }, BorderLayout.CENTER)
+            add(JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
+                isOpaque = false
+                add(accountLabel); add(statusLabel); add(agentCombo); add(modelCombo); add(effortCombo); add(modeCombo)
+                add(button("Open in IDE", AllIcons.Actions.MoveToWindow) { task()?.let { WranglerActions.openInIde(project, it) } })
+                add(button("Terminal", AllIcons.Nodes.Console) { task()?.let { WranglerActions.openTerminal(project, it) } })
+                add(button("Uncommitted Changes", AllIcons.Actions.Diff) {
+                    task()?.let { io.github.mlehmoine.wrangler.ui.WorktreeViews.showChanges(project, it, io.github.mlehmoine.wrangler.git.CompareWith.Head) }
+                })
+                add(button("Branch History", AllIcons.Vcs.History) { task()?.let { io.github.mlehmoine.wrangler.ui.WorktreeViews.showBranchHistory(project, it) } })
+                add(button("New Session", AllIcons.General.Add) { sessions.newSession(taskId) })
+                add(button("Stop Agent", AllIcons.Actions.Cancel) { sessions.stop(taskId) })
+            }, BorderLayout.EAST)
+        }
+
+        val transcript = JewelComposePanel {
+            ChatTranscript(
+                state = chatState.value,
+                onPermission = { requestId, optionId -> sessions.answerPermission(taskId, requestId, optionId) },
+                onOpenPath = ::openPath,
+            )
+        }
+
+        val promptPanel = JPanel(BorderLayout(6, 0)).apply {
+            border = JBUI.Borders.compound(JBUI.Borders.customLineTop(JBUI.CurrentTheme.ToolWindow.headerBorderBackground()), JBUI.Borders.empty(6, 10))
+            add(prompt, BorderLayout.CENTER)
+            add(JPanel(BorderLayout(0, 4)).apply { isOpaque = false; add(sendButton, BorderLayout.NORTH); add(stopButton, BorderLayout.SOUTH) }, BorderLayout.EAST)
+        }
+        prompt.preferredSize = JBUI.size(400, 80)
+
+        root.add(header, BorderLayout.NORTH)
+        root.add(transcript, BorderLayout.CENTER)
+        root.add(promptPanel, BorderLayout.SOUTH)
+
+        sendButton.addActionListener { send() }
+        stopButton.addActionListener { sessions.interrupt(taskId) }
+        agentCombo.addActionListener {
+            @Suppress("UNCHECKED_CAST")
+            if (!updatingAgents) (agentCombo.selectedItem as? Pair<String, String>)?.let { sessions.setAgent(taskId, it.first) }
+        }
+        reloadAgents()
+        modeCombo.addActionListener {
+            if (!updatingModes) (modeCombo.selectedItem as? SessionMode)?.let { sessions.setMode(taskId, it.id) }
+        }
+        modelCombo.addActionListener {
+            if (!updatingModes) (modelCombo.selectedItem as? SessionModel)?.let { sessions.setModel(taskId, it.id) }
+        }
+        effortCombo.addActionListener {
+            if (!updatingModes) (effortCombo.selectedItem as? SessionModel)?.let { sessions.setEffort(taskId, it.id) }
+        }
+        object : DumbAwareAction() {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            override fun actionPerformed(e: AnActionEvent) = send()
+        }.registerCustomShortcutSet(CustomShortcutSet(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0)), prompt)
+        prompt.document.addDocumentListener(object : DocumentListener {
+            override fun documentChanged(event: DocumentEvent) = updateButtons(chatState.value)
+        }, this)
+
+        @OptIn(FlowPreview::class)
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusOwner", focusWatcher)
+        scope.launch { chat.state.sample(33).collect { s -> chatState.value = s; updateFromChat(s) } }
+        scope.launch { tasks.model.map { it.task(taskId) to it }.distinctUntilChanged().collect { (t, m) -> updateHeader(t, m) } }
+        updateFromChat(chat.state.value)
+    }
+
+    private fun task(): TaskRecord? = tasks.model.value.task(taskId)
+
+    /** Built-in agents plus ~/.jetbrains/acp.json entries; re-read when the tab is shown. */
+    private fun reloadAgents() {
+        val agents = io.github.mlehmoine.wrangler.agents.AgentRegistry.all().map { it.id to it.displayName }
+        val current = task()?.agentId ?: agents.firstOrNull()?.first
+        updatingAgents = true
+        try {
+            agentCombo.removeAllItems()
+            agents.forEach(agentCombo::addItem)
+            agentCombo.selectedItem = agents.firstOrNull { it.first == current } ?: agents.firstOrNull()
+        } finally {
+            updatingAgents = false
+        }
+    }
+
+    private fun send() {
+        val text = prompt.text.trim()
+        if (text.isEmpty() || chatState.value.session.busy) return
+        prompt.text = ""
+        sessions.send(taskId, text)
+    }
+
+    /**
+     * The mode can be chosen at any time: while an agent runs the menu shows its live mode; otherwise it shows
+     * the mode the next session will start in (this chat's choice, else the default from Settings).
+     */
+    private fun updateModes(s: ChatState) {
+        updatingModes = true
+        try {
+            val modes = s.modes.ifEmpty { SessionModes.CLAUDE }
+            val current = (0 until modeCombo.itemCount).map { modeCombo.getItemAt(it) }
+            if (current != modes) { modeCombo.removeAllItems(); modes.forEach(modeCombo::addItem) }
+            val selectedId = if (s.session.running && s.currentMode != null) s.currentMode else sessions.preferredMode(taskId)
+            modeCombo.selectedItem = modes.firstOrNull { it.id == selectedId }
+            modeCombo.isEnabled = true
+            modeCombo.toolTipText = if (s.session.running) "Agent permission mode" else "Permission mode the agent starts in"
+
+            val models = sessions.availableModels(s)
+            val shownModels = (0 until modelCombo.itemCount).map { modelCombo.getItemAt(it) }
+            if (shownModels != models) { modelCombo.removeAllItems(); models.forEach(modelCombo::addItem) }
+            val modelId = if (s.session.running && s.currentModel != null) s.currentModel
+                else sessions.preferredModel(taskId) ?: "default"
+            val selected = models.firstOrNull { it.id == modelId }
+            modelCombo.selectedItem = selected
+            modelCombo.isVisible = models.isNotEmpty()
+            modelCombo.toolTipText = listOfNotNull(
+                if (s.session.running) "Model" else "Model the agent starts with",
+                selected?.description?.takeIf { selected.id != "default" },
+            ).joinToString(": ")
+
+            val efforts = sessions.availableEfforts(s)
+            val shownEfforts = (0 until effortCombo.itemCount).map { effortCombo.getItemAt(it) }
+            if (shownEfforts != efforts) { effortCombo.removeAllItems(); efforts.forEach(effortCombo::addItem) }
+            val effortId = if (s.session.running && s.currentEffort != null) s.currentEffort
+                else sessions.preferredEffort(taskId) ?: "default"
+            effortCombo.selectedItem = efforts.firstOrNull { it.id == effortId }
+            effortCombo.isVisible = efforts.isNotEmpty()
+            effortCombo.toolTipText = if (s.session.running) "Effort (thinking) level for this model"
+                else "Effort level the agent starts with"
+        } finally {
+            updatingModes = false
+        }
+    }
+
+    /** Whether you can see this chat: its tab is showing in the IDE window you're using. */
+    private fun inView(): Boolean = root.isShowing && javax.swing.SwingUtilities.getWindowAncestor(root)?.isActive == true
+
+    /** Marks the task read, but only when it's unread, so focus changes don't churn the task list. */
+    private fun markReadIfUnread() {
+        val model = tasks.model.value
+        val t = model.task(taskId) ?: return
+        if (model.status(t) == io.github.mlehmoine.wrangler.tasks.TaskStatus.DONE_UNREAD) tasks.markRead(taskId)
+    }
+
+    private fun updateFromChat(s: ChatState) {
+        // A turn that finishes while you're looking at the chat has been seen: don't flag it unread.
+        if (lastSession?.busy == true && s.session is SessionState.Idle && inView()) {
+            scope.launch {
+                // The finished-turn time is recorded as the event is handled; mark read after it.
+                kotlinx.coroutines.delay(100)
+                if (inView()) markReadIfUnread()
+            }
+        }
+        lastSession = s.session
+        updateModes(s)
+        agentCombo.isEnabled = !s.session.running
+        accountLabel.text = s.account?.let { a ->
+            when {
+                !a.authenticated -> "Not logged in"
+                a.subscription -> a.label
+                else -> "${a.label} (${a.kind}, not a subscription)"
+            }
+        } ?: ""
+        accountLabel.foreground = if (s.account?.let { it.subscription && it.authenticated } == false) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getContextHelpForeground()
+        accountLabel.toolTipText = s.account?.let { if (it.subscription) "Using your Claude subscription login" else "Not using a Claude subscription: usage may be billed to an API key" }
+        statusLabel.text = when (val st = s.session) {
+            SessionState.NotStarted -> "Not started"
+            SessionState.Starting -> "Starting…"
+            SessionState.Working -> "Working"
+            SessionState.AwaitingPermission -> "Needs you"
+            SessionState.Idle -> "Idle"
+            is SessionState.Ended -> "Agent ${st.reason.name.lowercase()}"
+        } + (s.usage?.let { "  ·  ${"%,d".format(it.usedTokens)} tokens" + (it.cost?.let { c -> " · $c" } ?: "") } ?: "")
+        statusLabel.foreground = if (s.session is SessionState.AwaitingPermission) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getLabelForeground()
+        updateButtons(s)
+        ChatFiles.getInstance(project).updatePresentation(taskId)
+    }
+
+    private fun updateButtons(s: ChatState) {
+        sendButton.isEnabled = !s.session.busy && prompt.text.isNotBlank()
+        stopButton.isEnabled = s.session is SessionState.Working || s.session is SessionState.AwaitingPermission
+    }
+
+    private fun updateHeader(t: TaskRecord?, model: WranglerModel) {
+        if (t == null) { title.text = "Task removed"; return }
+        updateModes(chatState.value)
+        title.text = t.name + if (t.mainCheckout) "  (main checkout)" else ""
+        val parts = mutableListOf(t.branch.ifEmpty { "(detached)" })
+        t.ticketId?.let { parts += it }
+        t.info.forEach { (k, v) -> parts += "$k=$v" }
+        chatState.value.title?.let { parts += "“$it”" }
+        subtitle.text = parts.joinToString("  ·  ")
+        subtitle.toolTipText = t.worktreePath
+        ChatFiles.getInstance(project).updatePresentation(taskId)
+    }
+
+    /** File paths in messages and tool cards open in the task's worktree (DESIGN §6.2). */
+    private fun openPath(path: String, line: Int?) {
+        val t = task() ?: return
+        val p = Path.of(path).let { if (it.isAbsolute) it else Path.of(t.worktreePath).resolve(it) }
+        val vf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(p) ?: return
+        OpenFileDescriptor(project, vf, (line ?: 1) - 1, 0).navigate(true)
+    }
+
+    private fun button(text: String, icon: javax.swing.Icon, onClick: () -> Unit) = JButton(icon).apply {
+        toolTipText = text
+        isBorderPainted = false
+        isContentAreaFilled = false
+        addActionListener { onClick() }
+    }
+
+    override fun getComponent(): JComponent = root
+    override fun getPreferredFocusedComponent(): JComponent = prompt
+    override fun getName() = "Chat"
+    override fun getFile() = file
+    override fun setState(state: FileEditorState) {}
+    override fun isModified() = false
+    override fun isValid() = true
+    override fun selectNotify() { tasks.markRead(taskId); if (!chatState.value.session.running) reloadAgents() }
+    override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
+    override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
+    override fun dispose() {
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().removePropertyChangeListener("focusOwner", focusWatcher)
+        scope.cancel()
+    }
+}

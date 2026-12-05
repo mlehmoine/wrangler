@@ -7,7 +7,7 @@ plugins {
     id 'org.jetbrains.intellij.platform' version '2.20.1'
 }
 
-group = 'dev.fart'
+group = 'io.github.mlehmoine.wrangler'
 version = '0.1.0-SNAPSHOT'
 
 repositories {
@@ -57,8 +57,8 @@ intellijPlatform {
         }
     }
     pluginConfiguration {
-        id = 'dev.fart'
-        name = 'Fart'
+        id = 'io.github.mlehmoine.wrangler'
+        name = 'Wrangler'
         version = project.version
         ideaVersion {
             sinceBuild = providers.gradleProperty('pluginSinceBuild')
@@ -69,13 +69,13 @@ intellijPlatform {
 
 test {
     useJUnit()
-    // Opt-in live test against the real agent: -Dfart.liveAgent=true
-    systemProperty 'fart.liveAgent', System.getProperty('fart.liveAgent', 'false')
+    // Opt-in live test against the real agent: -Dwrangler.liveAgent=true
+    systemProperty 'wrangler.liveAgent', System.getProperty('wrangler.liveAgent', 'false')
 }
 
 // The sandbox IDE (runIde) gets a bounded heap so it can run next to your own IDE.
 tasks.named('runIde') {
     maxHeapSize = '2g'
-    // Dev-only smoke check: ./gradlew runIde -Dfart.debug.openFirstChat=true
-    systemProperty 'fart.debug.openFirstChat', System.getProperty('fart.debug.openFirstChat', 'false')
+    // Dev-only smoke check: ./gradlew runIde -Dwrangler.debug.openFirstChat=true
+    systemProperty 'wrangler.debug.openFirstChat', System.getProperty('wrangler.debug.openFirstChat', 'false')
 }

@@ -1,4 +1,4 @@
-# Fart — Design (v0.2)
+# Wrangler — Design (v0.2)
 
 An IntelliJ Platform plugin for running coding agents in parallel, one per git worktree,
 with first-class worktree/branch lifecycle, live status, and a native chat view.
@@ -21,33 +21,33 @@ with first-class worktree/branch lifecycle, live status, and a native chat view.
    tool calls, plans/todos, permission prompts, and a prompt box.
 
 ### Non-goals (deliberate)
-- **No diff viewer, no merge/rebase UI, no review UI.** Fart's branches are ordinary git
+- **No diff viewer, no merge/rebase UI, no review UI.** Wrangler's branches are ordinary git
   branches in the same repository, so IntelliJ's existing tools (Git branches popup →
   *Compare with Current*, *Show Diff*, Merge, Rebase, PR plugins) already work on them.
-  Fart may offer a *shortcut* that calls those built-in actions, but it renders no diffs itself.
-- No agent of its own. Fart hosts and observes external agents (Claude Code first).
+  Wrangler may offer a *shortcut* that calls those built-in actions, but it renders no diffs itself.
+- No agent of its own. Wrangler hosts and observes external agents (Claude Code first).
 - No cloud/remote execution in v1.
 
-### 1.1 Why not Air (the gaps Fart exists to fix)
+### 1.1 Why not Air (the gaps Wrangler exists to fix)
 From day-to-day use of JetBrains Air's IDE plugin:
 1. **Naming is buried or missing.** The branch name control is two levels deep in Air's
-   "new task" UI, and the worktree can't be named at all. Fart: one prompt for a **task
+   "new task" UI, and the worktree can't be named at all. Wrangler: one prompt for a **task
    name** (or a pasted ticket URL); branch and worktree are both derived from it (§3.1).
 2. **Air deletes worktrees with uncommitted changes**, including through auto-delete.
-   Fart: **never discards uncommitted work** unless you explicitly choose to, after
+   Wrangler: **never discards uncommitted work** unless you explicitly choose to, after
    seeing exactly what will be lost (§3.6).
 3. **No automated per-worktree customization.** Real projects need unique values per
-   worktree, e.g. a `PORT` in `.env` so dev servers and tests don't collide. Fart:
+   worktree, e.g. a `PORT` in `.env` so dev servers and tests don't collide. Wrangler:
    calls the project's own setup and teardown scripts with the task's context (§3.7),
    so each project decides what customization means.
-4. **No one-click "open this worktree in the IDE."** Fart: an **Open in IDE** button on
+4. **No one-click "open this worktree in the IDE."** Wrangler: an **Open in IDE** button on
    every task (§6.4).
 
 ### 1.2 How it's meant to be used
 - You work in your **primary project window**. Each agent's chat is an editor tab there.
 - Each agent normally works in its **own worktree**. At most **one** task at a time can
   instead run directly in the primary checkout (§3.8).
-- The **Fart tool window** (left side) lists tasks by name with a status indicator,
+- The **Wrangler tool window** (left side) lists tasks by name with a status indicator,
   most recently updated first, optionally grouped into folders.
 - Now and then you **open a task's worktree as its own project** to look at diffs, debug,
   or run it — using standard IntelliJ features.
@@ -59,7 +59,7 @@ From day-to-day use of JetBrains Air's IDE plugin:
 | Concept | Meaning |
 |---|---|
 | **Repository** | The git repo of the open IntelliJ project (the "main checkout"). |
-| **Task** | Fart's unit of work: **one working directory + one branch + zero or more agent sessions**, plus a task name, optional ticket link, and notes. The working directory is the task's own worktree (default) or, for at most one task per repository, the main checkout (§3.8). This is the thing shown in the list. |
+| **Task** | Wrangler's unit of work: **one working directory + one branch + zero or more agent sessions**, plus a task name, optional ticket link, and notes. The working directory is the task's own worktree (default) or, for at most one task per repository, the main checkout (§3.8). This is the thing shown in the list. |
 | **Folder** | A user-created group of tasks in the tool window. Purely organizational; has no effect on git or paths. |
 | **Session** | One agent conversation running in a task's worktree. Has a transcript, a state, and (usually) a resumable session id. |
 | **Agent adapter** | A pluggable driver for one agent CLI (Claude Code, Codex, Gemini CLI, …). |
@@ -83,12 +83,12 @@ relaxed later, e.g. for a read-only reviewer agent, without migration.)
 is derived or defaulted, and visible in a collapsed "Options" section for the rare override.
 
 ```
-┌ New Fart Task ─────────────────────────────────────────────┐
+┌ New Wrangler Task ─────────────────────────────────────────────┐
 │ Task: [https://linear.app/acme/issue/ENG-123/fix-login-r…] │
 │                                                            │
 │   Name      ENG-123 Fix login redirect                     │
 │   Branch    jdoe/eng-123-fix-login-redirect                │
-│   Worktree  ~/projects/myrepo.fart/eng-123-fix-login-redi… │
+│   Worktree  ~/projects/myrepo.wrangler/eng-123-fix-login-redi… │
 │   Run in    (•) New worktree   ( ) Main checkout           │
 │ ▸ Options (base branch: main · agent: Claude Code · folder)│
 │                                   [Cancel]  [Create Task]  │
@@ -101,7 +101,7 @@ The preview lines update live as you type and are editable in place.
 - **A ticket URL** — resolved by a `TicketResolver` extension point. v1 ships a
   **Linear** resolver: a URL like `https://linear.app/<ws>/issue/ENG-123/fix-login-redirect`
   yields ID `ENG-123` and title from the URL slug, with **no API call and no token needed**.
-  Optionally, with a Linear API key configured (entered by you in settings), Fart fetches
+  Optionally, with a Linear API key configured (entered by you in settings), Wrangler fetches
   the exact title instead. GitHub issues and Jira are easy later additions.
   *To verify: Linear's current URL format.*
 
@@ -113,8 +113,8 @@ prompt as context.
 - **Slug**: `{ticketId}-{title}` or `{title}`, lowercased, kebab-case, ASCII, max 40 chars.
 - **Branch**: template, default `{user}/{slug}` (e.g. `jdoe/eng-123-fix-login-redirect`)
   (§3.3). The worktree directory does *not* get the `{user}` prefix.
-- **Worktree directory**: `{repoName}.fart/{slug}` (§3.2).
-- **Base branch**: personal override, else `.fart.json`, else the repository's default branch
+- **Worktree directory**: `{repoName}.wrangler/{slug}` (§3.2).
+- **Base branch**: personal override, else `.wrangler.json`, else the repository's default branch
   (what `origin/HEAD` points at, else `main`, else `master`; the local branch when there is
   one), else the main checkout's current branch. Changed under Options with a branch list
   that filters as you type.
@@ -134,13 +134,13 @@ prompt as context.
 ```
 ~/projects/
   myrepo/                     ← main checkout (the IntelliJ project)
-  myrepo.fart/
+  myrepo.wrangler/
     fix-login-redirect/       ← task worktree
     add-csv-export/
 ```
-Template: `{repoParent}/{repoName}.fart/{slug}`, overridable in settings.
+Template: `{repoParent}/{repoName}.wrangler/{slug}`, overridable in settings.
 
-**Why not inside the repo** (e.g. `myrepo/.fart/worktrees/…`, gitignored + excluded):
+**Why not inside the repo** (e.g. `myrepo/.wrangler/worktrees/…`, gitignored + excluded):
 - IntelliJ would index N copies of the codebase unless exclusion is perfect, and it
   would also detect each worktree as an unregistered nested VCS root and nag about it.
 - Tools running in the main checkout — grep/ripgrep, an agent working on the main
@@ -148,7 +148,7 @@ Template: `{repoParent}/{repoName}.fart/{slug}`, overridable in settings.
   duplicate sources. `.gitignore` doesn't stop most of these.
 - `git clean -fdx` in the main checkout would delete every task.
 
-**Why not a central home directory by default** (e.g. `~/.fart/worktrees/…`):
+**Why not a central home directory by default** (e.g. `~/.wrangler/worktrees/…`):
 - Far from the repo, so harder to find in Finder/terminal.
 - More likely to be on a different volume than the repo, which slows setup steps that copy
   large directories (no APFS clonefile / hardlinks across volumes).
@@ -161,22 +161,22 @@ It's kept as the **fallback** (below).
 2. **Directory name** = the task slug at creation (§3.1); max 40 chars keeps Windows path
    lengths sane; numeric suffix on collision.
 3. **Fallback:** if `{repoParent}` isn't writable (repo at a volume root, read-only parent,
-   etc.), use `~/.fart/worktrees/{repoName}-{shortHash(repoPath)}/{slug}` and show a
+   etc.), use `~/.wrangler/worktrees/{repoName}-{shortHash(repoPath)}/{slug}` and show a
    one-time notice. The hash keeps two clones of the same repo apart.
-4. **Fart writes nothing into the worktree.** No marker files, no per-worktree git config,
-   so `git status` stays exactly what the agent did. Ownership is tracked in Fart's task
-   registry (`.idea/fart.xml`) and reconciled with `git worktree list --porcelain` (§3.4).
+4. **Wrangler writes nothing into the worktree.** No marker files, no per-worktree git config,
+   so `git status` stays exactly what the agent did. Ownership is tracked in Wrangler's task
+   registry (`.idea/wrangler.xml`) and reconciled with `git worktree list --porcelain` (§3.4).
    The only exception is opt-in observed-mode hooks (§4.2.2), which go in
-   `.claude/settings.local.json` (a local-only file). Fart checks with `git check-ignore`
+   `.claude/settings.local.json` (a local-only file). Wrangler checks with `git check-ignore`
    that it's ignored before writing, and refuses otherwise.
-5. **Adopted worktrees stay where they are.** Worktrees created outside Fart can live
+5. **Adopted worktrees stay where they are.** Worktrees created outside Wrangler can live
    anywhere; adoption never moves them.
-6. **Cleanup:** removing the last task removes the now-empty `{repoName}.fart/` directory.
-   Fart only ever deletes directories that `git worktree list` reports as worktrees of
+6. **Cleanup:** removing the last task removes the now-empty `{repoName}.wrangler/` directory.
+   Wrangler only ever deletes directories that `git worktree list` reports as worktrees of
    this repo — never an arbitrary path from settings.
 
 **Known limitation:** projects that reference sibling repos by relative path
-(`../shared-lib`) will break in any worktree not located next to the main checkout. Fart
+(`../shared-lib`) will break in any worktree not located next to the main checkout. Wrangler
 can't fix that generally; a project's setup script (§3.7) can create symlinks if it needs them.
 
 ### 3.3 Branch naming — **decided**
@@ -189,7 +189,7 @@ Why:
   your task branches collapse under one node.
 - The ticket ID stays in the name (via the slug), which is what lets Linear link branches
   and PRs back to the issue.
-- No tool name in the branch (`fart/…` was rejected): the branch belongs to you and the
+- No tool name in the branch (`wrangler/…` was rejected): the branch belongs to you and the
   ticket, not to the tool.
 
 **Tokens:**
@@ -200,7 +200,7 @@ Why:
 | `{title}` | slugged title without the ticket ID, e.g. `fix-login-redirect` |
 | `{user}` | `git config user.name` (as seen from the repo, so per-repo identities work), slugged: lowercased, ASCII-transliterated, spaces → `-` (`Jane Doe` → `jane-doe`). Overridable in IDE settings. |
 
-**Where it's set** (later wins): built-in default → `.fart.json` `branchTemplate` (team
+**Where it's set** (later wins): built-in default → `.wrangler.json` `branchTemplate` (team
 convention) → personal IDE setting (per project). Plus the editable Branch field in the
 New Task dialog for one-off overrides.
 
@@ -220,7 +220,7 @@ New Task dialog for one-off overrides.
 
 ### 3.4 Adoption and sync
 - On project open and on file-system/VCS refresh, run `git worktree list --porcelain`
-  and reconcile. Worktrees created outside Fart appear as **unmanaged tasks** that can be
+  and reconcile. Worktrees created outside Wrangler appear as **unmanaged tasks** that can be
   adopted with one click.
 - Detect drift: worktree directory deleted, branch deleted/renamed, worktree `locked`
   or `prunable`. Show these as task warnings rather than failing silently.
@@ -245,19 +245,19 @@ built-in compare/diff action for that branch.
 - **Remove**: see below.
 - **Prune** stale worktree records.
 
-#### Removing a task — Fart never discards uncommitted work on its own
+#### Removing a task — Wrangler never discards uncommitted work on its own
 Hard rules, not settings:
-1. Fart **never** runs `git branch -D`, `git reset --hard`, `git clean`, or deletes a
+1. Wrangler **never** runs `git branch -D`, `git reset --hard`, `git clean`, or deletes a
    worktree directory itself. It runs `git worktree remove --force` only for an explicit,
    confirmed **Discard Changes and Remove** (below).
-2. **Uncommitted-work check (a Fart feature, always on).** Before anything else — before
-   teardown, before git — Fart runs `git status` in the worktree. If it has **modified,
+2. **Uncommitted-work check (a Wrangler feature, always on).** Before anything else — before
+   teardown, before git — Wrangler runs `git status` in the worktree. If it has **modified,
    staged, or untracked (non-ignored) files**, Remove is blocked. The dialog lists the files and offers:
    - **Commit WIP and remove** — commits everything to the task's branch
-     (`WIP (fart): <task name>`, with your git hooks running as normal), then removes the worktree. The
+     (`WIP (wrangler): <task name>`, with your git hooks running as normal), then removes the worktree. The
      branch and the work survive.
    - **Discard Changes and Remove…** — a second confirmation lists the files and says
-     they'll be permanently deleted (the branch checkbox follows rule 4). On confirm, Fart
+     they'll be permanently deleted (the branch checkbox follows rule 4). On confirm, Wrangler
      re-checks `git status`: if any file *not* in the confirmed list has appeared, it
      refuses and shows it; otherwise it runs teardown and `git worktree remove --force`.
      Committed work on the branch is untouched.
@@ -270,7 +270,7 @@ Hard rules, not settings:
 5. **Order:** uncommitted-work check → project teardown script (§3.7) → `git worktree
    remove` (without `--force`, unless discarding) → optional `git branch -d`. A failure at any step stops
    the rest. If `git worktree remove` itself refuses (e.g. teardown left new untracked
-   files), Fart shows git's message and the file list rather than forcing.
+   files), Wrangler shows git's message and the file list rather than forcing.
 6. **No auto-delete by age.** Bulk cleanup ("remove merged tasks") only ever selects
    tasks that are clean, not running, and whose branch is merged — and shows the list
    for confirmation.
@@ -280,13 +280,13 @@ worktree; that's expected and is what `git worktree remove` does without `--forc
 
 ### 3.7 Worktree setup and teardown — project scripts
 
-Fart makes **no assumptions** about what a worktree needs (copying `.env`, unique ports,
+Wrangler makes **no assumptions** about what a worktree needs (copying `.env`, unique ports,
 databases, dependency installs, IDE files, …). The project owns that logic in its own
-scripts; Fart's job is only to **call them at the right time, with the right context,
+scripts; Wrangler's job is only to **call them at the right time, with the right context,
 and show what happened.**
 
 #### Configuration
-A committed **`.fart.json`** at the repo root names the scripts. Fart registers a JSON
+A committed **`.wrangler.json`** at the repo root names the scripts. Wrangler registers a JSON
 schema for it, so editing it in IntelliJ has completion and validation.
 
 ```jsonc
@@ -294,20 +294,20 @@ schema for it, so editing it in IntelliJ has completion and validation.
   "branchTemplate": "{user}/{slug}",   // §3.3
   "baseBranch": "main",
   "worktree": {
-    "setup":    "scripts/fart/setup.sh",     // run after the worktree is created
-    "teardown": "scripts/fart/teardown.sh"   // run before the worktree is removed
+    "setup":    "scripts/wrangler/setup.sh",     // run after the worktree is created
+    "teardown": "scripts/wrangler/teardown.sh"   // run before the worktree is removed
   }
 }
 ```
 - Each value is a path to an executable, or an argv array (`["bash", "scripts/x.sh"]`).
-  Fart runs it directly, not through a shell, so behavior is the same on every OS; a
+  Wrangler runs it directly, not through a shell, so behavior is the same on every OS; a
   project that wants a shell writes the array that way.
 - Paths resolve against the **main checkout**, so the script that runs is the current
   one even if the task's base branch predates it.
-- Both entries are optional. No `.fart.json`, or no `worktree` section, means Fart
+- Both entries are optional. No `.wrangler.json`, or no `worktree` section, means Wrangler
   creates and removes worktrees with plain git and runs nothing.
 - **Personal override:** IDE settings (per project) can point to different scripts,
-  e.g. for a repo that has no `.fart.json` you're allowed to commit.
+  e.g. for a repo that has no `.wrangler.json` you're allowed to commit.
 
 #### The contract with the scripts
 **Working directory:** the task's worktree.
@@ -316,26 +316,26 @@ schema for it, so editing it in IntelliJ has completion and validation.
 
 | Variable | Example |
 |---|---|
-| `FART_EVENT` | `setup` or `teardown` |
-| `FART_TASK_ID` | stable unique id, e.g. `t_7f3a9c` |
-| `FART_TASK_NAME` | `ENG-123 Fix login redirect` |
-| `FART_TASK_SLUG` | `eng-123-fix-login-redirect` |
-| `FART_TASK_NUMBER` | small integer, unique among this repo's live tasks, stable for the task's lifetime (`1`, `2`, …); reused after a task is removed. Handy for deriving per-task values (ports, DB names) without Fart knowing what they are. |
-| `FART_BRANCH` / `FART_BASE_BRANCH` | `jdoe/eng-123-fix-login-redirect` / `main` |
-| `FART_WORKTREE` | absolute path of the worktree |
-| `FART_MAIN_CHECKOUT` | absolute path of the main checkout (source of gitignored files to copy) |
-| `FART_TICKET_ID` / `FART_TICKET_URL` | `ENG-123` / `https://linear.app/…` |
-| `FART_OUTPUT` | path to a file the script may write to (below) |
+| `WRANGLER_EVENT` | `setup` or `teardown` |
+| `WRANGLER_TASK_ID` | stable unique id, e.g. `t_7f3a9c` |
+| `WRANGLER_TASK_NAME` | `ENG-123 Fix login redirect` |
+| `WRANGLER_TASK_SLUG` | `eng-123-fix-login-redirect` |
+| `WRANGLER_TASK_NUMBER` | small integer, unique among this repo's live tasks, stable for the task's lifetime (`1`, `2`, …); reused after a task is removed. Handy for deriving per-task values (ports, DB names) without Wrangler knowing what they are. |
+| `WRANGLER_BRANCH` / `WRANGLER_BASE_BRANCH` | `jdoe/eng-123-fix-login-redirect` / `main` |
+| `WRANGLER_WORKTREE` | absolute path of the worktree |
+| `WRANGLER_MAIN_CHECKOUT` | absolute path of the main checkout (source of gitignored files to copy) |
+| `WRANGLER_TICKET_ID` / `WRANGLER_TICKET_URL` | `ENG-123` / `https://linear.app/…` |
+| `WRANGLER_OUTPUT` | path to a file the script may write to (below) |
 
 **Exit code:** `0` = success; anything else = failure.
 
 **Output:** stdout and stderr stream live into a **Setup** (or **Teardown**) card at the
 top of the task's chat, and are saved to the task's log.
 
-**Reporting back (optional):** a script may write `KEY=VALUE` lines to `$FART_OUTPUT`.
-Fart doesn't interpret them; it shows them as **task info** in the tool window tooltip
+**Reporting back (optional):** a script may write `KEY=VALUE` lines to `$WRANGLER_OUTPUT`.
+Wrangler doesn't interpret them; it shows them as **task info** in the tool window tooltip
 and chat header (e.g. `WEB_URL=http://localhost:3002`), stores them with the task, and
-passes them back to the **teardown** script as `FART_INFO_<KEY>` environment variables. Keys
+passes them back to the **teardown** script as `WRANGLER_INFO_<KEY>` environment variables. Keys
 are limited to `[A-Z0-9_]`; values are single-line.
 
 **Expectations documented for script authors:** setup should be idempotent (it may be
@@ -350,21 +350,21 @@ re-run via *Retry setup*); teardown should tolerate a partially set-up worktree.
   **before** `git worktree remove`. If teardown fails, removal stops and the dialog offers
   *Retry teardown*, *Remove without teardown* (explicit; it doesn't touch your work,
   only skips the project's cleanup), or *Cancel*.
-- **Adopted worktrees** (§3.4) never ran setup; on adoption Fart offers *Run setup now*
+- **Adopted worktrees** (§3.4) never ran setup; on adoption Wrangler offers *Run setup now*
   (default off), both in the New Task dialog's Existing worktree option and in Adopt Worktree on
-  an unmanaged worktree. The choice appears only when a setup script is configured. Removing one runs teardown only if setup ever ran under Fart.
-- **Cancel:** a running script can be cancelled from its card; Fart terminates the whole
+  an unmanaged worktree. The choice appears only when a setup script is configured. Removing one runs teardown only if setup ever ran under Wrangler.
+- **Cancel:** a running script can be cancelled from its card; Wrangler terminates the whole
   process tree. No timeout by default (installs can be slow); an optional timeout is a
   per-project setting.
 
 #### Safety
-- Scripts come from the repository, so they are code from whoever wrote the repo. Fart
+- Scripts come from the repository, so they are code from whoever wrote the repo. Wrangler
   runs them **only in trusted projects** (IntelliJ's own project-trust mechanism), and
   asks once before the first run, and again whenever the configured script path changes.
-- Fart itself still writes nothing into the worktree (§3.2); whatever a script writes is
+- Wrangler itself still writes nothing into the worktree (§3.2); whatever a script writes is
   the project's business.
-- The uncommitted-work protection is **Fart's**, not the script's (§3.6): it runs before
-  teardown, and nothing in `.fart.json` can disable it.
+- The uncommitted-work protection is **Wrangler's**, not the script's (§3.6): it runs before
+  teardown, and nothing in `.wrangler.json` can disable it.
 
 ### 3.8 Tasks in the main checkout — one at a time
 
@@ -379,37 +379,37 @@ created with **Run in: Main checkout** instead of a new worktree.
   **archived**. Neither is allowed while its agent is Working.
 - Worktree tasks are unaffected and can run alongside it as usual.
 
-**Branch.** Fart does not switch branches in your main checkout behind your back.
+**Branch.** Wrangler does not switch branches in your main checkout behind your back.
 - Default: the task works on **whatever branch is currently checked out**. The dialog
   shows it ("Branch: main (current)"); branch template and base branch are hidden.
 - Option: **Create and check out a new branch** (from the template, §3.3). Only offered
-  when the main checkout is clean; otherwise it's disabled with the reason shown. Fart
+  when the main checkout is clean; otherwise it's disabled with the reason shown. Wrangler
   never stashes or carries changes across a checkout for you.
-- Fart records the branch at start. If the checked-out branch changes while the task
-  is active (you switched it), the task shows a **"branch changed"** warning, and Fart
+- Wrangler records the branch at start. If the checked-out branch changes while the task
+  is active (you switched it), the task shows a **"branch changed"** warning, and Wrangler
   asks before sending the next prompt.
 
 **What differs from a worktree task:**
 
 | | Worktree task | Main-checkout task |
 |---|---|---|
-| Directory | new `{repoName}.fart/{slug}` | the open project's root |
+| Directory | new `{repoName}.wrangler/{slug}` | the open project's root |
 | Branch | new, from template | current branch (or new, if clean) |
 | Setup / teardown scripts (§3.7) | run | **not run** — the main checkout is already set up |
-| `FART_TASK_NUMBER` | assigned | not assigned |
+| `WRANGLER_TASK_NUMBER` | assigned | not assigned |
 | Open in IDE (§6.4) | opens/focuses worktree window | not shown — it's already this window |
-| Finishing the task | removes the worktree (§3.6) | **only ends the task record.** Fart touches no files and deletes no branch; the work stays in your checkout. No uncommitted-work check is needed because nothing is deleted. |
+| Finishing the task | removes the worktree (§3.6) | **only ends the task record.** Wrangler touches no files and deletes no branch; the work stays in your checkout. No uncommitted-work check is needed because nothing is deleted. |
 
 **Editor safety — the agent is editing files you may have open.** Unlike worktrees,
 these files are live in your IDE, possibly with unsaved changes.
-- Before each prompt is sent, Fart saves all open documents of the project, so the agent
+- Before each prompt is sent, Wrangler saves all open documents of the project, so the agent
   sees what you see.
 - If the agent advertises use of client file operations, main-checkout sessions route
   reads and writes **through IntelliJ documents** (§4.2.1), so edits land in open editors,
   appear in local history and undo, and never silently overwrite an unsaved buffer.
-- Otherwise Fart refreshes the files the agent reports touching right after each tool
+- Otherwise Wrangler refreshes the files the agent reports touching right after each tool
   call; IntelliJ's normal "file changed on disk" handling applies.
-- Local History gets a labeled checkpoint ("Fart: before ENG-123 turn 4") at the start of
+- Local History gets a labeled checkpoint ("Wrangler: before ENG-123 turn 4") at the start of
   every agent turn, so any turn can be rolled back with standard IntelliJ tools.
 
 **In the UI:** the task row in the tool window and its chat tab carry a small **"main"**
@@ -442,7 +442,7 @@ interface AgentSession {
 }
 ```
 
-### 4.2 How Fart talks to agents — **proposed decision**
+### 4.2 How Wrangler talks to agents — **proposed decision**
 
 Options considered:
 
@@ -453,7 +453,7 @@ Options considered:
 | **C. Run the CLI in a terminal and observe** via hooks and transcript files | You get the real TUI; covers sessions started by hand. | Read-only chat; input means typing into a terminal. |
 
 **Decision: two modes, one event model.**
-- **Managed mode = ACP (A).** Every chat window Fart renders is backed by an ACP session.
+- **Managed mode = ACP (A).** Every chat window Wrangler renders is backed by an ACP session.
 - **Observed mode = hooks + transcripts (C).** Status only (plus a read-only transcript),
   for agents you start yourself in a task's terminal.
 - **B is not built** unless a specific agent's ACP bridge proves inadequate; the adapter
@@ -466,43 +466,43 @@ care which mode a session is in.
 
 **Transport.** Spawn the agent's ACP entry point as a child process with `cwd` = worktree;
 JSON-RPC 2.0, newline-delimited over stdin/stdout; stderr captured to the session log.
-One process per session. Fart implements the ACP *client* side in Kotlin (thin: it's
-JSON-RPC + typed messages; use kotlinx.serialization, no Node dependency in Fart itself).
+One process per session. Wrangler implements the ACP *client* side in Kotlin (thin: it's
+JSON-RPC + typed messages; use kotlinx.serialization, no Node dependency in Wrangler itself).
 
 **Agent discovery.** An agent is `{id, name, command, args, env}`. Sources, merged:
-1. Fart's built-in default: **Claude Code only** in v1 (decided). The adapter plug-in
+1. Wrangler's built-in default: **Claude Code only** in v1 (decided). The adapter plug-in
    point exists, but no other agent is shipped or tested until there's a real need.
 2. `~/.jetbrains/acp.json` — agents the user already configured for JetBrains AI Assistant.
-3. Fart settings (per-app, overridable per-project).
+3. Wrangler settings (per-app, overridable per-project).
 Reusing the JetBrains platform's own internal ACP client is *not* planned: it isn't a public
 API and would tie us to its UI decisions.
 
 **Claude in Chrome.** Under the SDK, which the ACP adapter runs Claude Code through, Claude
 Code ignores its own "Enabled by default" setting for Claude in Chrome and connects the
-browser only with `--chrome` or `CLAUDE_CODE_ENABLE_CFC=1`. Fart therefore sets
+browser only with `--chrome` or `CLAUDE_CODE_ENABLE_CFC=1`. Wrangler therefore sets
 `CLAUDE_CODE_ENABLE_CFC` (`1` or `0`) on every agent it launches, from the setting
-Tools → Fart → Claude in Chrome: *Same as Claude Code's "Enabled by default"* (the default:
+Tools → Wrangler → Claude in Chrome: *Same as Claude Code's "Enabled by default"* (the default:
 `claudeInChromeDefaultEnabled` in `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`),
 *Always on*, or *Off*. An `acp.json` entry's own `env` still wins. It applies to agents
 started after the change.
 
 **Lifecycle mapping:**
 
-| Fart action | ACP |
+| Wrangler action | ACP |
 |---|---|
 | Start session | `initialize` → `session/new { cwd: <worktree>, mcpServers }` |
 | Send prompt | `session/prompt` (resolves when the turn ends, with a stop reason) |
 | Streaming output | `session/update` notifications: message chunks, `tool_call` / `tool_call_update`, `plan`, mode changes |
-| Permission prompt | agent → client `session/request_permission`; Fart shows inline card, replies with the chosen option |
+| Permission prompt | agent → client `session/request_permission`; Wrangler shows inline card, replies with the chosen option |
 | Interrupt | `session/cancel` |
-| Reopen after IDE restart | `session/resume` if the agent advertises it (no replay — we have our own event log); else `session/load` (replays history; Fart de-dupes against its log); else start fresh and mark old session read-only |
+| Reopen after IDE restart | `session/resume` if the agent advertises it (no replay — we have our own event log); else `session/load` (replays history; Wrangler de-dupes against its log); else start fresh and mark old session read-only |
 | Stop | close stdin, then terminate process tree after a grace period |
 
-**Client capabilities Fart advertises (v1):**
+**Client capabilities Wrangler advertises (v1):**
 - `fs.readTextFile` / `fs.writeTextFile`:
   - **Worktree tasks: not advertised.** Agents read/write the worktree directly.
     Worktrees are normally not open in the IDE (§6.4), so routing through IDE documents
-    buys little and adds risk. Fart refreshes the VFS for the worktree on
+    buys little and adds risk. Wrangler refreshes the VFS for the worktree on
     `tool_call_update` events of kind edit/delete/move so IntelliJ's git status stays current.
   - **Main-checkout task: advertised** (§3.8). Reads return the current editor content
     (including unsaved changes); writes go through IntelliJ documents with undo and Local
@@ -513,11 +513,11 @@ started after the change.
 **Permissions.**
 - Default: every request becomes an inline card + "Needs you" task status (§5.2).
 - Per-task permission mode (Ask / Accept edits / Bypass) when the agent exposes ACP
-  session modes; Fart surfaces the agent's modes rather than inventing its own.
-- Fart never auto-approves on its own initiative. A request outstanding while the IDE is
+  session modes; Wrangler surfaces the agent's modes rather than inventing its own.
+- Wrangler never auto-approves on its own initiative. A request outstanding while the IDE is
   closed is simply re-shown (or the session is cancelled) on reopen.
 
-**MCP passthrough.** `session/new` accepts `mcpServers`; Fart passes the project's configured
+**MCP passthrough.** `session/new` accepts `mcpServers`; Wrangler passes the project's configured
 servers through (setting), so agents in tasks get the same tools as in the main checkout.
 
 **Failure handling.** Process exit without `SessionEnded` → `Failed` with last stderr lines.
@@ -527,11 +527,11 @@ Malformed messages are logged and skipped, not fatal. Version/capability mismatc
 ### 4.2.2 Observed mode (hooks + transcripts)
 
 For when you run e.g. `claude` yourself in a task's terminal.
-- **Claude Code:** Fart can write lifecycle hooks (`SessionStart`, `UserPromptSubmit`,
+- **Claude Code:** Wrangler can write lifecycle hooks (`SessionStart`, `UserPromptSubmit`,
   `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SessionEnd`) into the worktree's
-  `.claude/settings.local.json` (opt-in, and only in worktrees Fart manages). Each hook
-  runs a tiny command that appends a JSON line to a per-task inbox file under Fart's
-  cache dir, outside the worktree so it never shows up in git status. Fart watches the
+  `.claude/settings.local.json` (opt-in, and only in worktrees Wrangler manages). Each hook
+  runs a tiny command that appends a JSON line to a per-task inbox file under Wrangler's
+  cache dir, outside the worktree so it never shows up in git status. Wrangler watches the
   file. **File, not a localhost socket (decided):** no port to manage, nothing listening
   on the network, and events written while the IDE is closed are picked up on reopen.
   That yields Working / Needs you / Idle reliably.
@@ -543,7 +543,7 @@ For when you run e.g. `claude` yourself in a task's terminal.
 
 ### 4.2.3 Moving between modes
 Claude Code's ACP bridge and its CLI share session storage, so a managed session can be
-continued in a terminal (`claude --resume <id>`) and vice versa. Fart offers
+continued in a terminal (`claude --resume <id>`) and vice versa. Wrangler offers
 **"Continue in terminal"** (stops the ACP process, opens a terminal tab with resume) and
 **"Take over in chat"** (after the terminal session ends, resume it over ACP).
 *To verify in a spike:* that the ACP bridge's session ids are the CLI's session ids.
@@ -616,19 +616,19 @@ no change does not count.
 ### 5.4 Attention
 - IDE notification (balloon) and optional system notification when a task enters
   **Needs you** or **Idle**, rate-limited, suppressed if that chat is focused.
-- Status bar widget: `Fart: 2 need you · 3 working`, click opens the tool window.
+- Status bar widget: `Wrangler: 2 need you · 3 working`, click opens the tool window.
 
 ---
 
 ## 6. UI
 
-### 6.1 Fart tool window — the task list
+### 6.1 Wrangler tool window — the task list
 Docked on the **left** by default. A tree: folders and tasks. Each task row is just
 **status indicator + task name + how long ago it updated**; everything else is in the
 tooltip and the chat header, so the list stays scannable.
 
 ```
-Fart                                  [+] [📁] [⧉ Open in IDE] [⚙]
+Wrangler                                  [+] [📁] [⧉ Open in IDE] [⚙]
 ▾ 📁 Billing
     🟠 ENG-123 Fix login redirect                 2m
     ◐  ENG-131 Add CSV export                     5m
@@ -647,7 +647,7 @@ Fart                                  [+] [📁] [⧉ Open in IDE] [⚙]
 - **Manual order.** You drag folders to reorder them, and they stay where you put them.
   New folders go at the top. Keyboard equivalents: *Move Folder Up / Down*.
 - **Ungrouped tasks appear below the folders**, sorted by recency.
-- **Manual filing only.** Fart never moves a task between folders on its own. The New Task
+- **Manual filing only.** Wrangler never moves a task between folders on its own. The New Task
   dialog's folder picker defaults to the last folder you used (or none), and a folder's
   context menu has *New Task in This Folder*.
 - **Moving tasks:** drag and drop (multi-select supported), or *Move to Folder…* in the
@@ -661,7 +661,7 @@ Fart                                  [+] [📁] [⧉ Open in IDE] [⚙]
 - **Filter interaction:** in the *Active* view, archived tasks are hidden but their folders
   stay; in *Archived*, only folders that contain archived tasks are shown.
 - **Persistence:** folder list, order, and expanded/collapsed state are kept per project
-  in `.idea/fart.xml` (§7). Folders are personal, not shared via `.fart.json`.
+  in `.idea/wrangler.xml` (§7). Folders are personal, not shared via `.wrangler.json`.
 - **Tooltip:** branch, base, ticket link, plan progress (4/7), current activity, git
   summary (3 changed · ↑2 · base moved), task info reported by the setup script (§3.7).
 - **Double-click / Enter:** open (or focus) the task's chat tab in the editor area.
@@ -759,7 +759,7 @@ button — tool window toolbar, context menu, and chat header — that:
    of the repository share them, so the chat can be opened and continued from either, and
    an agent keeps running if the primary window closes. Agents stop when the last window
    of the repository closes (they resume on the next message).
-4. In a worktree window the Fart tool window lists **only that worktree's task** — no
+4. In a worktree window the Wrangler tool window lists **only that worktree's task** — no
    folders, filters, or unmanaged-worktree list. If no task tracks the worktree yet, it is
    listed as unmanaged, and New Task preselects adopting it (§3.4).
 
@@ -783,17 +783,17 @@ worktree still indexes it; that cost is only paid for worktrees you actually ope
 
 ## 7. Persistence
 
-- **Team config** (committed): `.fart.json` at repo root — branch template, base branch,
+- **Team config** (committed): `.wrangler.json` at repo root — branch template, base branch,
   setup/teardown script paths (§3.7).
-- **Per repository** (app-level `fart.xml` in the IDE config, one entry per main checkout,
+- **Per repository** (app-level `wrangler.xml` in the IDE config, one entry per main checkout,
   not shared): tasks (id, name, slug, ticket, worktree path, branch, base ref, folder,
   agent id, session ids, archived flag, last-updated, last-read, task number, task info
   from setup, notes), folders, personal script overrides. Per repository rather than per
   project so worktree windows share them (§6.4). Earlier versions kept this in the
-  project's `.idea/fart.xml`; it is migrated on first open.
+  project's `.idea/wrangler.xml`; it is migrated on first open.
 - **App-level**: worktree root, agent CLI
   paths and arguments, Linear API key (in IntelliJ's password safe), notification prefs.
-- **Event logs**: `<system cache>/fart/repo-<repo-hash>/sessions/<session-id>.jsonl`.
+- **Event logs**: `<system cache>/wrangler/repo-<repo-hash>/sessions/<session-id>.jsonl`.
 
 ---
 
@@ -804,7 +804,7 @@ ui/          tool window, chat FileEditor, status bar widget, dialogs, actions
 tasks/       TaskService (project service): task model, folders, state store, reconciliation
 tickets/     TicketResolver EP; Linear resolver (URL parsing, optional API)
 git/         WorktreeService: git worktree ops, safe removal, status polling (git4idea + git CLI)
-setup/       .fart.json model + schema, setup/teardown script runner, FART_OUTPUT parsing
+setup/       .wrangler.json model + schema, setup/teardown script runner, WRANGLER_OUTPUT parsing
 agents/      AgentAdapter EP, session manager, event log, state machine
 agents/acp/  ACP client (JSON-RPC over stdio)
 agents/claude/  Claude Code adapter (ACP or native headless), observed mode (hooks/transcripts)
@@ -831,7 +831,7 @@ notify/      attention rules, notifications
 M1 is everything Air gets wrong (§1.1), before any agent work.
 
 1. **M1 — Tasks and worktrees, no agents yet.** Plugin skeleton; New Task dialog with
-   task-name/Linear-URL input and live branch/worktree preview; `.fart.json` with
+   task-name/Linear-URL input and live branch/worktree preview; `.wrangler.json` with
    setup/teardown script hooks; safe removal with the uncommitted-work check;
    Open in IDE; tool window with status, recency sort, and folders; adopt existing
    worktrees.
@@ -849,12 +849,12 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 | # | Question | Decision | § |
 |---|---|---|---|
 | 1 | What Air gets wrong | Naming, unsafe deletion, no per-worktree setup, no Open in IDE | 1.1 |
-| 1a | Worktree customization | Project-owned setup/teardown scripts named in `.fart.json`; Fart only calls them with task context. Uncommitted-work check stays in Fart. | 3.7 |
+| 1a | Worktree customization | Project-owned setup/teardown scripts named in `.wrangler.json`; Wrangler only calls them with task context. Uncommitted-work check stays in Wrangler. | 3.7 |
 | 2 | Agents | Claude Code only in v1; plug-in point for others later | 4.2.1 |
-| 3 | Agent protocol | ACP for chats Fart runs; hooks + transcripts for agents you start in a terminal | 4.2 |
+| 3 | Agent protocol | ACP for chats Wrangler runs; hooks + transcripts for agents you start in a terminal | 4.2 |
 | 3a | Hook event delivery | Per-task inbox file, not a localhost socket | 4.2.2 |
 | 4 | Where chats live | Editor tabs in the primary project | 6.2 |
-| 5 | Worktree location | `{repoParent}/{repoName}.fart/{slug}`, home-dir fallback; paths never move | 3.2 |
+| 5 | Worktree location | `{repoParent}/{repoName}.wrangler/{slug}`, home-dir fallback; paths never move | 3.2 |
 | 5a | Worktrees as content roots | Never; Open in IDE opens a new window | 6.4 |
 | 6 | Chat UI tech | Compose/Jewel transcript; Swing prompt box and task list | 6.3 |
 | 7 | Platform | 2026.2+, all JetBrains IDEs with Git + terminal | 8 |

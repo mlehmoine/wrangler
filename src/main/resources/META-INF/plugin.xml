@@ -1,7 +1,7 @@
 <idea-plugin>
-    <id>dev.fart</id>
-    <name>Fart</name>
-    <vendor>Fart</vendor>
+    <id>io.github.mlehmoine.wrangler</id>
+    <name>Wrangler</name>
+    <vendor>Wrangler</vendor>
     <description><![CDATA[
     Run coding agents in parallel, one per git worktree, with first-class worktree and branch
     lifecycle, live status, and a native chat view.
@@ -12,7 +12,7 @@
     <depends>Git4Idea</depends>
     <depends>org.jetbrains.plugins.terminal</depends>
     <depends>com.intellij.modules.compose</depends>
-    <depends optional="true" config-file="fart-json.xml">com.intellij.modules.json</depends>
+    <depends optional="true" config-file="wrangler-json.xml">com.intellij.modules.json</depends>
 
     <!-- Jewel Markdown lives in separate public platform modules that com.intellij.modules.compose does not
          include. Without these, the chat tab fails at runtime with NoClassDefFoundError (tests don't see it:
@@ -30,63 +30,63 @@
     </dependencies>
 
     <extensionPoints>
-        <extensionPoint qualifiedName="dev.fart.ticketResolver" interface="dev.fart.tickets.TicketResolver" dynamic="true"/>
-        <extensionPoint qualifiedName="dev.fart.agentAdapter" interface="dev.fart.agents.AgentAdapter" dynamic="true"/>
+        <extensionPoint qualifiedName="io.github.mlehmoine.wrangler.ticketResolver" interface="io.github.mlehmoine.wrangler.tickets.TicketResolver" dynamic="true"/>
+        <extensionPoint qualifiedName="io.github.mlehmoine.wrangler.agentAdapter" interface="io.github.mlehmoine.wrangler.agents.AgentAdapter" dynamic="true"/>
     </extensionPoints>
 
-    <extensions defaultExtensionNs="dev.fart">
-        <ticketResolver implementation="dev.fart.tickets.LinearTicketResolver"/>
-        <agentAdapter implementation="dev.fart.agents.claude.ClaudeCodeAdapter"/>
+    <extensions defaultExtensionNs="io.github.mlehmoine.wrangler">
+        <ticketResolver implementation="io.github.mlehmoine.wrangler.tickets.LinearTicketResolver"/>
+        <agentAdapter implementation="io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter"/>
     </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
-        <toolWindow id="Fart" anchor="left" icon="/icons/fart.svg"
-                    factoryClass="dev.fart.ui.FartToolWindowFactory"/>
-        <notificationGroup id="Fart" displayType="BALLOON"/>
-        <postStartupActivity implementation="dev.fart.tasks.FartStartupActivity"/>
-        <applicationConfigurable parentId="tools" id="dev.fart.settings" displayName="Fart"
-                                 instance="dev.fart.settings.FartConfigurable"/>
-        <fileEditorProvider implementation="dev.fart.ui.chat.ChatEditorProvider"/>
-        <fileEditorProvider implementation="dev.fart.ui.WorktreeChangesEditorProvider"/>
-        <editorTabTitleProvider implementation="dev.fart.ui.chat.ChatTabTitleProvider"/>
-        <fileIconProvider implementation="dev.fart.ui.chat.ChatFileIconProvider" order="first"/>
+        <toolWindow id="Wrangler" anchor="left" icon="/icons/wrangler.svg"
+                    factoryClass="io.github.mlehmoine.wrangler.ui.WranglerToolWindowFactory"/>
+        <notificationGroup id="Wrangler" displayType="BALLOON"/>
+        <postStartupActivity implementation="io.github.mlehmoine.wrangler.tasks.WranglerStartupActivity"/>
+        <applicationConfigurable parentId="tools" id="io.github.mlehmoine.wrangler.settings" displayName="Wrangler"
+                                 instance="io.github.mlehmoine.wrangler.settings.WranglerConfigurable"/>
+        <fileEditorProvider implementation="io.github.mlehmoine.wrangler.ui.chat.ChatEditorProvider"/>
+        <fileEditorProvider implementation="io.github.mlehmoine.wrangler.ui.WorktreeChangesEditorProvider"/>
+        <editorTabTitleProvider implementation="io.github.mlehmoine.wrangler.ui.chat.ChatTabTitleProvider"/>
+        <fileIconProvider implementation="io.github.mlehmoine.wrangler.ui.chat.ChatFileIconProvider" order="first"/>
     </extensions>
 
-    <actions resource-bundle="messages.FartBundle">
-        <group id="Fart.ToolWindow.Toolbar">
-            <action id="Fart.NewTask" class="dev.fart.actions.NewTaskAction" icon="AllIcons.General.Add"/>
-            <action id="Fart.NewFolder" class="dev.fart.actions.NewFolderAction" icon="AllIcons.Actions.NewFolder"/>
-            <action id="Fart.OpenInIde" class="dev.fart.actions.OpenInIdeAction" icon="AllIcons.Actions.MoveToWindow"/>
+    <actions resource-bundle="messages.WranglerBundle">
+        <group id="Wrangler.ToolWindow.Toolbar">
+            <action id="Wrangler.NewTask" class="io.github.mlehmoine.wrangler.actions.NewTaskAction" icon="AllIcons.General.Add"/>
+            <action id="Wrangler.NewFolder" class="io.github.mlehmoine.wrangler.actions.NewFolderAction" icon="AllIcons.Actions.NewFolder"/>
+            <action id="Wrangler.OpenInIde" class="io.github.mlehmoine.wrangler.actions.OpenInIdeAction" icon="AllIcons.Actions.MoveToWindow"/>
             <separator/>
-            <action id="Fart.Refresh" class="dev.fart.actions.RefreshAction" icon="AllIcons.Actions.Refresh"/>
-            <group id="Fart.Filter" class="dev.fart.actions.FilterGroup" popup="true" icon="AllIcons.General.Filter"/>
+            <action id="Wrangler.Refresh" class="io.github.mlehmoine.wrangler.actions.RefreshAction" icon="AllIcons.Actions.Refresh"/>
+            <group id="Wrangler.Filter" class="io.github.mlehmoine.wrangler.actions.FilterGroup" popup="true" icon="AllIcons.General.Filter"/>
         </group>
 
-        <group id="Fart.TaskPopup">
-            <action id="Fart.OpenChat" class="dev.fart.actions.OpenChatAction" icon="AllIcons.Toolwindows.ToolWindowMessages"/>
-            <action id="Fart.StopAgent" class="dev.fart.actions.StopAgentAction" icon="AllIcons.Actions.Suspend"/>
-            <reference ref="Fart.OpenInIde"/>
-            <action id="Fart.OpenTerminal" class="dev.fart.actions.OpenTerminalAction" icon="AllIcons.Nodes.Console"/>
+        <group id="Wrangler.TaskPopup">
+            <action id="Wrangler.OpenChat" class="io.github.mlehmoine.wrangler.actions.OpenChatAction" icon="AllIcons.Toolwindows.ToolWindowMessages"/>
+            <action id="Wrangler.StopAgent" class="io.github.mlehmoine.wrangler.actions.StopAgentAction" icon="AllIcons.Actions.Suspend"/>
+            <reference ref="Wrangler.OpenInIde"/>
+            <action id="Wrangler.OpenTerminal" class="io.github.mlehmoine.wrangler.actions.OpenTerminalAction" icon="AllIcons.Nodes.Console"/>
             <separator/>
-            <action id="Fart.ShowChanges" class="dev.fart.actions.ShowChangesAction" icon="AllIcons.Actions.Diff"/>
-            <action id="Fart.ShowBranchChanges" class="dev.fart.actions.ShowBranchChangesAction"/>
-            <action id="Fart.ShowBranchHistory" class="dev.fart.actions.ShowBranchHistoryAction" icon="AllIcons.Vcs.History"/>
+            <action id="Wrangler.ShowChanges" class="io.github.mlehmoine.wrangler.actions.ShowChangesAction" icon="AllIcons.Actions.Diff"/>
+            <action id="Wrangler.ShowBranchChanges" class="io.github.mlehmoine.wrangler.actions.ShowBranchChangesAction"/>
+            <action id="Wrangler.ShowBranchHistory" class="io.github.mlehmoine.wrangler.actions.ShowBranchHistoryAction" icon="AllIcons.Vcs.History"/>
             <separator/>
-            <action id="Fart.RenameTask" class="dev.fart.actions.RenameTaskAction"/>
-            <action id="Fart.MoveToFolder" class="dev.fart.actions.MoveToFolderAction"/>
-            <action id="Fart.RetrySetup" class="dev.fart.actions.RetrySetupAction"/>
-            <action id="Fart.ShowSetupLog" class="dev.fart.actions.ShowSetupLogAction"/>
+            <action id="Wrangler.RenameTask" class="io.github.mlehmoine.wrangler.actions.RenameTaskAction"/>
+            <action id="Wrangler.MoveToFolder" class="io.github.mlehmoine.wrangler.actions.MoveToFolderAction"/>
+            <action id="Wrangler.RetrySetup" class="io.github.mlehmoine.wrangler.actions.RetrySetupAction"/>
+            <action id="Wrangler.ShowSetupLog" class="io.github.mlehmoine.wrangler.actions.ShowSetupLogAction"/>
             <separator/>
-            <action id="Fart.Archive" class="dev.fart.actions.ArchiveTaskAction"/>
-            <action id="Fart.RemoveTask" class="dev.fart.actions.RemoveTaskAction" icon="AllIcons.General.Remove"/>
+            <action id="Wrangler.Archive" class="io.github.mlehmoine.wrangler.actions.ArchiveTaskAction"/>
+            <action id="Wrangler.RemoveTask" class="io.github.mlehmoine.wrangler.actions.RemoveTaskAction" icon="AllIcons.General.Remove"/>
             <separator/>
-            <action id="Fart.Adopt" class="dev.fart.actions.AdoptWorktreeAction"/>
+            <action id="Wrangler.Adopt" class="io.github.mlehmoine.wrangler.actions.AdoptWorktreeAction"/>
             <separator/>
-            <action id="Fart.NewTaskInFolder" class="dev.fart.actions.NewTaskInFolderAction"/>
-            <action id="Fart.RenameFolder" class="dev.fart.actions.RenameFolderAction"/>
-            <action id="Fart.MoveFolderUp" class="dev.fart.actions.MoveFolderUpAction" icon="AllIcons.Actions.MoveUp"/>
-            <action id="Fart.MoveFolderDown" class="dev.fart.actions.MoveFolderDownAction" icon="AllIcons.Actions.MoveDown"/>
-            <action id="Fart.DeleteFolder" class="dev.fart.actions.DeleteFolderAction"/>
+            <action id="Wrangler.NewTaskInFolder" class="io.github.mlehmoine.wrangler.actions.NewTaskInFolderAction"/>
+            <action id="Wrangler.RenameFolder" class="io.github.mlehmoine.wrangler.actions.RenameFolderAction"/>
+            <action id="Wrangler.MoveFolderUp" class="io.github.mlehmoine.wrangler.actions.MoveFolderUpAction" icon="AllIcons.Actions.MoveUp"/>
+            <action id="Wrangler.MoveFolderDown" class="io.github.mlehmoine.wrangler.actions.MoveFolderDownAction" icon="AllIcons.Actions.MoveDown"/>
+            <action id="Wrangler.DeleteFolder" class="io.github.mlehmoine.wrangler.actions.DeleteFolderAction"/>
         </group>
     </actions>
 </idea-plugin>

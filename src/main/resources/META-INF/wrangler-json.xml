@@ -1,0 +1,5 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="JavaScript.JsonSchema">
+        <ProviderFactory implementation="io.github.mlehmoine.wrangler.setup.WranglerJsonSchemaProviderFactory"/>
+    </extensions>
+</idea-plugin>

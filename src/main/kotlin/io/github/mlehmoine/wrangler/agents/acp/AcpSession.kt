@@ -1,0 +1,310 @@
+package io.github.mlehmoine.wrangler.agents.acp
+
+import io.github.mlehmoine.wrangler.agents.AgentEvent
+import io.github.mlehmoine.wrangler.agents.AgentSession
+import io.github.mlehmoine.wrangler.agents.ClientFileOps
+import io.github.mlehmoine.wrangler.agents.EndReason
+import io.github.mlehmoine.wrangler.agents.acp.AcpUpdates.str
+import io.github.mlehmoine.wrangler.setup.ScriptRunner
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/** How to launch an ACP agent: `{command, args, env}` (DESIGN §4.2.1 agent discovery). */
+data class AcpCommand(val command: String, val args: List<String>, val env: Map<String, String> = emptyMap())
+
+/**
+ * One ACP agent process with one session (DESIGN §4.2.1: one process per session).
+ * Wrangler implements the ACP *client* side.
+ */
+class AcpSession private constructor(
+    private val process: Process?,
+    private val scope: CoroutineScope,
+    private val fileOps: ClientFileOps?,
+    private val workingDir: Path,
+    private val agentId: String,
+) : AgentSession {
+    private val channel = Channel<AgentEvent>(Channel.UNLIMITED)
+    override val events: Flow<AgentEvent> = channel.receiveAsFlow()
+
+    private lateinit var rpc: JsonRpcConnection
+    override lateinit var sessionId: String
+        private set
+    var agentCapabilities: JsonObject = JsonObject(emptyMap())
+        private set
+
+    private val permissions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+    private val stderrTail = ArrayDeque<String>()
+    @Volatile private var stopping = false
+    @Volatile private var suppressUpdates = false
+    @Volatile private var ended = false
+
+    private fun emit(e: AgentEvent) { channel.trySend(e) }
+
+    // ---- Agent → client ------------------------------------------------------------------
+
+    private suspend fun onRequest(method: String, params: JsonElement?): JsonElement {
+        val p = params as? JsonObject ?: JsonObject(emptyMap())
+        return when (method) {
+            "session/request_permission" -> {
+                val requestId = "p" + System.nanoTime()
+                val deferred = CompletableDeferred<String?>()
+                permissions[requestId] = deferred
+                emit(AcpUpdates.permission(requestId, p))
+                val optionId = deferred.await()
+                emit(AgentEvent.PermissionResolved(requestId, optionId))
+                buildJsonObject {
+                    putJsonObject("outcome") {
+                        if (optionId == null) put("outcome", "cancelled")
+                        else { put("outcome", "selected"); put("optionId", optionId) }
+                    }
+                }
+            }
+            "fs/read_text_file" -> {
+                val ops = fileOps ?: throw RpcException(-32601, "fs not supported")
+                val text = ops.read(Path.of(p.str("path").orEmpty()), (p["line"] as? JsonPrimitive)?.intOrNull, (p["limit"] as? JsonPrimitive)?.intOrNull)
+                buildJsonObject { put("content", text) }
+            }
+            "fs/write_text_file" -> {
+                val ops = fileOps ?: throw RpcException(-32601, "fs not supported")
+                ops.write(Path.of(p.str("path").orEmpty()), p.str("content").orEmpty())
+                JsonNull
+            }
+            else -> throw RpcException(-32601, "Method not supported: $method")
+        }
+    }
+
+    private var lastAccount: AgentEvent.Account? = null
+
+    private fun onNotification(method: String, params: JsonElement?) {
+        if (method.endsWith("auth/status_update")) {
+            val account = AcpUpdates.account(method, params as? JsonObject ?: return) ?: return
+            // The adapter sends both notification styles, repeatedly: only report changes.
+            if (account.copy(t = 0) != lastAccount?.copy(t = 0)) { lastAccount = account; emit(account) }
+            return
+        }
+        if (method != "session/update" || suppressUpdates) return
+        val update = (params as? JsonObject)?.get("update") as? JsonObject ?: return
+        AcpUpdates.map(update).forEach(::emit)
+    }
+
+    // ---- Client → agent ------------------------------------------------------------------
+
+    override suspend fun sendPrompt(text: String) {
+        emit(AgentEvent.UserMessage(text))
+        emit(AgentEvent.TurnStarted())
+        try {
+            val result = rpc.request("session/prompt", buildJsonObject {
+                put("sessionId", sessionId)
+                put("prompt", buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", text) }) })
+            }) as? JsonObject
+            emit(AgentEvent.TurnEnded(result?.str("stopReason") ?: "end_turn"))
+        } catch (e: RpcException) {
+            if (!ended) emit(AgentEvent.Error(e.message ?: "Prompt failed"))
+            emit(AgentEvent.TurnEnded("error"))
+        }
+    }
+
+    override suspend fun answerPermission(requestId: String, optionId: String?) {
+        permissions.remove(requestId)?.complete(optionId)
+    }
+
+    /** Id of the model config option, learned from the agent's config options. */
+    @Volatile private var modelOptionId: String = "model"
+    @Volatile private var effortOptionId: String = "effort"
+
+    private fun emitConfigOptions(configOptions: JsonElement?) {
+        AcpUpdates.modelOptionId(configOptions)?.let { modelOptionId = it }
+        AcpUpdates.effortOptionId(configOptions)?.let { effortOptionId = it }
+        AcpUpdates.model(configOptions)?.let(::emit)
+        AcpUpdates.effort(configOptions)?.let(::emit)
+    }
+
+    /** `session/set_config_option`; the reply carries every option (a model switch can change the effort levels). */
+    private suspend fun setConfigOption(configId: String, value: String): Boolean {
+        val result = rpc.request("session/set_config_option", buildJsonObject {
+            put("sessionId", sessionId); put("configId", configId); put("value", value)
+        }) as? JsonObject
+        val options = result?.get("configOptions") as? JsonArray ?: return false
+        emitConfigOptions(options)
+        return true
+    }
+
+    override suspend fun setModel(modelId: String) {
+        if (!setConfigOption(modelOptionId, modelId)) emit(AgentEvent.ModelChanged(modelId))
+    }
+
+    override suspend fun setEffort(effortId: String) {
+        if (!setConfigOption(effortOptionId, effortId)) emit(AgentEvent.EffortChanged(effortId))
+    }
+
+    override suspend fun setMode(modeId: String) {
+        rpc.request("session/set_mode", buildJsonObject { put("sessionId", sessionId); put("modeId", modeId) })
+        emit(AgentEvent.ModeChanged(modeId))
+    }
+
+    /** `session/cancel`; outstanding permission requests must be answered "cancelled". */
+    override suspend fun interrupt() {
+        rpc.notify("session/cancel", buildJsonObject { put("sessionId", sessionId) })
+        permissions.keys.toList().forEach { answerPermission(it, null) }
+    }
+
+    /** Close stdin, then terminate the process tree after a grace period. */
+    override suspend fun stop() {
+        if (stopping) return
+        stopping = true
+        permissions.keys.toList().forEach { answerPermission(it, null) }
+        rpc.close()
+        if (process != null) withContext(Dispatchers.IO) {
+            if (!process.waitFor(3, TimeUnit.SECONDS)) ScriptRunner.killTree(process)
+        }
+        end(AgentEvent.SessionEnded(EndReason.STOPPED))
+    }
+
+    private fun end(e: AgentEvent.SessionEnded) {
+        if (ended) return
+        ended = true
+        emit(e)
+        channel.close()
+    }
+
+    private fun onClosed() {
+        if (stopping) return
+        scope.launch(Dispatchers.IO) {
+            val code = process?.let { runInterruptible { it.waitFor() } }
+            val tail = synchronized(stderrTail) { stderrTail.joinToString("\n") }
+            end(
+                if (code == 0 || process == null) AgentEvent.SessionEnded(EndReason.EXITED, code)
+                else AgentEvent.SessionEnded(EndReason.FAILED, code, tail.ifBlank { "Agent process exited" })
+            )
+        }
+    }
+
+    // ---- Setup ---------------------------------------------------------------------------
+
+    private suspend fun initialize() {
+        val result = rpc.request("initialize", buildJsonObject {
+            put("protocolVersion", PROTOCOL_VERSION)
+            putJsonObject("clientCapabilities") {
+                putJsonObject("fs") { put("readTextFile", fileOps != null); put("writeTextFile", fileOps != null) }
+                put("terminal", false)
+            }
+            putJsonObject("clientInfo") { put("name", "wrangler"); put("version", "0.1") }
+        }) as? JsonObject ?: throw RpcException(-32603, "initialize returned no result")
+        val version = (result["protocolVersion"] as? JsonPrimitive)?.intOrNull
+        if (version != PROTOCOL_VERSION)
+            throw RpcException(-32603, "Agent incompatible: it speaks ACP protocol version $version, Wrangler speaks $PROTOCOL_VERSION")
+        agentCapabilities = result["agentCapabilities"] as? JsonObject ?: JsonObject(emptyMap())
+    }
+
+    private fun sessionParams() = buildJsonObject {
+        put("cwd", workingDir.toString())
+        put("mcpServers", JsonArray(emptyList()))   // TODO: MCP passthrough setting (DESIGN §4.2.1)
+    }
+
+    private suspend fun newSession() {
+        val result = rpc.request("session/new", sessionParams()) as JsonObject
+        sessionId = result.str("sessionId") ?: throw RpcException(-32603, "session/new returned no sessionId")
+        emit(AgentEvent.SessionStarted(sessionId, agentId))
+        AcpUpdates.modes(result)?.let(::emit)
+        emitConfigOptions(result["configOptions"])
+    }
+
+    /** Prefers `session/resume` (no replay; we have our own log), else `session/load` with replay suppressed. */
+    private suspend fun reattach(id: String) {
+        sessionId = id
+        val caps = agentCapabilities["sessionCapabilities"] as? JsonObject
+        val params = buildJsonObject { put("sessionId", id); sessionParams().forEach { (k, v) -> put(k, v) } }
+        val result = when {
+            caps?.containsKey("resume") == true -> rpc.request("session/resume", params)
+            (agentCapabilities["loadSession"] as? JsonPrimitive)?.content == "true" -> {
+                suppressUpdates = true
+                try { rpc.request("session/load", params) } finally { suppressUpdates = false }
+            }
+            else -> throw RpcException(-32601, "Agent can't resume sessions")
+        }
+        emit(AgentEvent.SessionStarted(id, agentId, resumed = true))
+        (result as? JsonObject)?.let { AcpUpdates.modes(it) }?.let(::emit)
+        emitConfigOptions((result as? JsonObject)?.get("configOptions"))
+    }
+
+    companion object {
+        const val PROTOCOL_VERSION = 1
+
+        /** Spawns [cmd] in [cwd] and opens a new session, or resumes [resumeId]. */
+        suspend fun launch(
+            cmd: AcpCommand,
+            cwd: Path,
+            environment: Map<String, String>,
+            scope: CoroutineScope,
+            fileOps: ClientFileOps?,
+            resumeId: String? = null,
+            agentId: String,
+            onStderr: (String) -> Unit = {},
+        ): AcpSession = withContext(Dispatchers.IO) {
+            val process = ProcessBuilder(listOf(cmd.command) + cmd.args)
+                .directory(cwd.toFile())
+                .also { it.environment().putAll(environment); it.environment().putAll(cmd.env) }
+                .start()
+            val session = AcpSession(process, scope, fileOps, cwd, agentId)
+            // Project closed / plugin unloaded: never leave agent processes behind.
+            scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { if (process.isAlive) ScriptRunner.killTree(process) }
+            scope.launch(Dispatchers.IO) {
+                process.errorStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        onStderr(line)
+                        synchronized(session.stderrTail) {
+                            session.stderrTail.addLast(line)
+                            while (session.stderrTail.size > 20) session.stderrTail.removeFirst()
+                        }
+                    }
+                }
+            }
+            try {
+                session.open(process.inputStream, process.outputStream, resumeId)
+            } catch (e: Exception) {
+                ScriptRunner.killTree(process)
+                throw e
+            }
+            session
+        }
+
+        /** For tests: an agent on arbitrary streams. */
+        suspend fun connect(
+            input: java.io.InputStream, output: java.io.OutputStream, cwd: Path, scope: CoroutineScope,
+            fileOps: ClientFileOps? = null, resumeId: String? = null, agentId: String = "test",
+        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId).also { it.open(input, output, resumeId) }
+    }
+
+    private suspend fun open(input: java.io.InputStream, output: java.io.OutputStream, resumeId: String?) {
+        rpc = JsonRpcConnection(
+            input, output, scope,
+            onRequest = ::onRequest,
+            onNotification = { m, p -> onNotification(m, p) },
+            onMalformed = { line -> synchronized(stderrTail) { stderrTail.addLast("malformed: ${line.take(200)}") } },
+            onClosed = ::onClosed,
+        )
+        rpc.start()
+        initialize()
+        if (resumeId != null) reattach(resumeId) else newSession()
+    }
+}
