@@ -8,7 +8,7 @@ import io.github.mlehmoine.wrangler.tasks.TaskStatus
 
 /** One row of a task's status details in the task list. */
 data class DetailLine(val kind: Kind, val text: String) {
-    enum class Kind { AGENT, WAITING, PLAN, REPLY, GIT, WARNING }
+    enum class Kind { AGENT, SUBAGENT, WAITING, PLAN, REPLY, GIT, WARNING }
 }
 
 /**
@@ -50,6 +50,14 @@ object TaskDetails {
         if (agent?.observed == true && !agent.processOnly && state?.running == true)
             lines += DetailLine(DetailLine.Kind.AGENT, "${agent.terminalAgent ?: "Agent"} in the terminal")
 
+        // Its sub-agents at work, each with what it's doing; a long list is cut short.
+        if (!task.archived) agent?.subagents?.let { subs ->
+            subs.take(MAX_SUBAGENT_LINES).forEach { s ->
+                lines += DetailLine(DetailLine.Kind.SUBAGENT, "Sub-agent: ${s.title}" + (s.activity?.let { " · $it" } ?: ""))
+            }
+            if (subs.size > MAX_SUBAGENT_LINES) lines += DetailLine(DetailLine.Kind.SUBAGENT, "… and ${subs.size - MAX_SUBAGENT_LINES} more sub-agents")
+        }
+
         agent?.plan?.let { p ->
             lines += DetailLine(DetailLine.Kind.PLAN,
                 if (p.done == p.total) "Plan done (${p.total}/${p.total})"
@@ -72,6 +80,8 @@ object TaskDetails {
         }
         return lines
     }
+
+    private const val MAX_SUBAGENT_LINES = 3
 
     internal fun elapsed(ms: Long): String {
         val s = (ms / 1000).coerceAtLeast(0)

@@ -93,7 +93,9 @@ fun ChatTranscript(
 @Composable
 private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit, onOpenPath: (String) -> Unit) {
     val listState = rememberLazyListState()
-    val items = listOfNotNull(state.setup) + state.items + terminalItems(state.terminal)
+    // A sub-agent's tool calls are shown inside the Agent card that started it.
+    val nested = Subagents.nest(state.items)
+    val items = listOfNotNull(state.setup) + nested.items + terminalItems(state.terminal)
     // Follow the stream while you're at the bottom; don't yank the view if you've scrolled up to read.
     val lastSize = (items.lastOrNull() as? ChatItem.AssistantMsg)?.markdown?.length ?: 0
     LaunchedEffect(items.size, lastSize) {
@@ -113,7 +115,7 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
                 is ChatItem.UserMsg -> UserMessage(item)
                 is ChatItem.AssistantMsg -> AssistantMessage(item, onOpenPath)
                 is ChatItem.Thought -> ThoughtItem(item)
-                is ChatItem.ToolCard -> ToolCardItem(item, onOpenPath)
+                is ChatItem.ToolCard -> ToolCardItem(item, onOpenPath) { nested.children[it].orEmpty() }
                 is ChatItem.PermissionCard -> PermissionCardItem(item, onPermission, onOpenPath)
                 is ChatItem.SystemNote -> Note(item)
             }
@@ -203,7 +205,8 @@ private fun ThoughtItem(t: ChatItem.Thought) {
 }
 
 @Composable
-private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String) -> Unit) {
+private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String) -> Unit, childrenOf: (String) -> List<ChatItem.ToolCard> = { emptyList() }) {
+    val children = if (c.subagent) childrenOf(c.id) else emptyList()
     // Completed tool cards collapse to one line (DESIGN §6.3 long sessions). Setup shows its output while it runs or
     // when it failed.
     var expanded by rememberSaveable(c.key) { mutableStateOf(c.kind == "setup" && c.status != ToolStatus.COMPLETED) }
@@ -214,15 +217,22 @@ private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String) -> Unit) {
         ) {
             Text(statusGlyph(c.status), color = statusColor(c.status))
             Spacer(Modifier.width(6.dp))
-            Text(kindLabel(c.kind), color = JewelTheme.globalColors.text.info)
+            Text(if (c.subagent) "Sub-agent" else kindLabel(c.kind), color = JewelTheme.globalColors.text.info)
             Spacer(Modifier.width(6.dp))
             Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
             c.durationMs?.let { Text(formatDuration(it), color = JewelTheme.globalColors.text.info) }
             Spacer(Modifier.width(6.dp))
             Text(if (expanded) "▾" else "▸", color = JewelTheme.globalColors.text.info)
         }
+        // A sub-agent at work: what it's doing now, without opening the card.
+        if (!expanded && c.subagent) children.lastOrNull { !it.status.finished }?.let { now ->
+            Text("↳ ${now.title}", color = JewelTheme.globalColors.text.info, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 24.dp, end = 8.dp, bottom = 5.dp))
+        }
         if (expanded) {
             Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // The sub-agent's own tool calls, then its report (the output).
+                children.forEach { ToolCardItem(it, onOpenPath, childrenOf) }
                 c.locations.distinct().forEach { PathLink(it, onOpenPath) }
                 c.diffs.forEach { DiffView(it, onOpenPath) }
                 c.output?.let { CodeBlock(it) }

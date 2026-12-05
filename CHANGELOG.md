@@ -18,9 +18,12 @@
 - **Clean Up Merged Tasks…** (task list toolbar): removes tasks that are clean, stopped and merged into their base, after you confirm the list.
 - Agents get the MCP servers in the repository's `.mcp.json` (Claude Code already reads it itself). Only in trusted projects, after you approve the file's contents; turn it off in Settings → Tools → Wrangler.
 - Agent replies render GitHub tables, ~~strikethrough~~ and bare links. Links to files open them in the editor.
+- Sub-agents: when Claude Code starts sub-agents, the task list shows how many are at work and what each is doing, and the chat shows each sub-agent's tool calls inside the card that started it. Also for Claude Code in the terminal.
+- When the agent carries on by itself after its turn (for example when a command it left running in the background finishes), the task shows it working again, then done and unread, with a notification.
 
 ### Fixed
 
+- The agent's messages after its turn had ended (from work it left running in the background) no longer stay "streaming" forever.
 - Observed mode: events from hooks running at the same time are no longer lost or mixed; Wrangler's own chat sessions no longer show up as terminal sessions; a terminal session that was closed or killed stops showing as running.
 - Take Over in Chat no longer deletes the chat's copy of a session when the session can't be resumed.
 - Remove Task and Clean Up wait while setup runs or an agent runs in the task's terminal, and never discard files written while the teardown script ran. Clean Up no longer offers tasks whose branch was never committed on. A clean worktree with submodules can be removed.

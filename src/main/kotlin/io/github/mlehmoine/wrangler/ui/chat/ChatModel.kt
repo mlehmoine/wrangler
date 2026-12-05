@@ -27,6 +27,10 @@ sealed interface ChatItem {
         val diffs: List<FileDiff>,
         val startedAt: Long,
         val finishedAt: Long?,
+        /** Made by the sub-agent of the Agent call [parentId] (see [AgentEvent.ToolCallStarted]). */
+        val parentId: String? = null,
+        /** Starts a sub-agent. */
+        val subagent: Boolean = false,
     ) : ChatItem {
         val durationMs get() = finishedAt?.let { it - startedAt }
     }
@@ -149,11 +153,13 @@ class ChatReducer(private val keyPrefix: String = "") {
                 if (known != null) {
                     // An update came first, or the id repeats: refresh that card rather than add another.
                     val (i, c) = known
-                    items[i] = c.copy(kind = e.kind, title = e.title.ifBlank { c.title }, locations = e.locations.ifEmpty { c.locations })
+                    items[i] = c.copy(kind = e.kind, title = e.title.ifBlank { c.title }, locations = e.locations.ifEmpty { c.locations },
+                        parentId = c.parentId ?: e.parentId, subagent = c.subagent || e.subagent)
                     return
                 }
                 toolIndex[e.id] = items.size
-                items += ChatItem.ToolCard(key("tc"), e.id, e.kind, e.title, e.status, e.locations, null, emptyList(), e.t, null)
+                items += ChatItem.ToolCard(key("tc"), e.id, e.kind, e.title, e.status, e.locations, null, emptyList(), e.t, null,
+                    parentId = e.parentId, subagent = e.subagent)
             }
             is AgentEvent.ToolCallUpdated -> {
                 val i = toolIndex[e.id]
@@ -161,7 +167,8 @@ class ChatReducer(private val keyPrefix: String = "") {
                 if (card == null) {
                     toolIndex[e.id] = items.size
                     items += ChatItem.ToolCard(key("tc"), e.id, e.kind ?: "other", e.title ?: "Tool", e.status ?: ToolStatus.IN_PROGRESS,
-                        e.locations.orEmpty(), e.output, e.diffs.orEmpty(), e.t, if (e.status?.finished == true) e.t else null)
+                        e.locations.orEmpty(), e.output, e.diffs.orEmpty(), e.t, if (e.status?.finished == true) e.t else null,
+                        parentId = e.parentId, subagent = e.subagent == true)
                 } else {
                     val status = e.status ?: card.status
                     items[i] = card.copy(
@@ -172,6 +179,8 @@ class ChatReducer(private val keyPrefix: String = "") {
                         output = e.output ?: card.output,
                         diffs = e.diffs ?: card.diffs,
                         finishedAt = card.finishedAt ?: if (status.finished) e.t else null,
+                        parentId = card.parentId ?: e.parentId,
+                        subagent = card.subagent || e.subagent == true,
                     )
                 }
             }
@@ -185,7 +194,10 @@ class ChatReducer(private val keyPrefix: String = "") {
                 val card = items[i] as? ChatItem.PermissionCard ?: return
                 items[i] = card.copy(outcome = card.options.firstOrNull { it.id == e.optionId }?.name ?: "Cancelled")
             }
-            is AgentEvent.TurnStarted -> state = state.copy(turnStartedAt = e.t)
+            is AgentEvent.TurnStarted -> {
+                if (e.autonomous) { finishStreaming(); note("The agent carried on by itself") }
+                state = state.copy(turnStartedAt = e.t)
+            }
             is AgentEvent.TurnEnded -> {
                 finishStreaming()
                 // Permission requests can't outlive their turn.
@@ -232,6 +244,42 @@ class ChatReducer(private val keyPrefix: String = "") {
         for (i in items.indices.reversed()) {
             val m = items[i]
             if (m is ChatItem.AssistantMsg && m.streaming) { items[i] = m.copy(streaming = false); break }
+        }
+    }
+}
+
+/**
+ * Claude Code's sub-agents in a chat: each one's Agent card, and the tool calls it made (cards whose
+ * [ChatItem.ToolCard.parentId] is that card's id). Pure, for tests.
+ */
+object Subagents {
+    /** What the chat shows at the top level, and each Agent card's sub-agent's tool calls, by the card's id. */
+    data class Nested(val items: List<ChatItem>, val children: Map<String, List<ChatItem.ToolCard>>)
+
+    /** A sub-agent's calls go inside its Agent card; a call whose Agent card isn't in [items] stays where it is. */
+    fun nest(items: List<ChatItem>): Nested {
+        val agentCards = items.filterIsInstance<ChatItem.ToolCard>().filter { it.subagent }.map { it.id }.toSet()
+        if (agentCards.isEmpty()) return Nested(items, emptyMap())
+        val children = LinkedHashMap<String, MutableList<ChatItem.ToolCard>>()
+        val top = items.filter { item ->
+            val parent = (item as? ChatItem.ToolCard)?.parentId?.takeIf { it in agentCards } ?: return@filter true
+            children.getOrPut(parent) { mutableListOf() } += item as ChatItem.ToolCard
+            false
+        }
+        return Nested(top, children)
+    }
+
+    /**
+     * The sub-agents still at work: their Agent card hasn't finished, or one of their calls hasn't (a sub-agent in
+     * the background, whose Agent call returns as soon as it's launched). Each with what it's doing now.
+     */
+    fun running(items: List<ChatItem>): List<io.github.mlehmoine.wrangler.agents.SubagentActivity> {
+        val nested = nest(items)
+        return items.filterIsInstance<ChatItem.ToolCard>().filter { it.subagent }.mapNotNull { card ->
+            val calls = nested.children[card.id].orEmpty()
+            val current = calls.lastOrNull { !it.status.finished }
+            if (card.status.finished && current == null) null
+            else io.github.mlehmoine.wrangler.agents.SubagentActivity(card.title, current?.title)
         }
     }
 }

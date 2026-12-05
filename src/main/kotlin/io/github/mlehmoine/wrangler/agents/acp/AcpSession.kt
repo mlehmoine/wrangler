@@ -73,6 +73,21 @@ class AcpSession private constructor(
 
     private fun emit(e: AgentEvent) { channel.trySend(e) }
 
+    /** Output outside a prompt is a turn of its own (DESIGN §5.3b). */
+    private val turns = AutonomousTurns(::emit)
+    @Volatile private var quietJob: kotlinx.coroutines.Job? = null
+
+    /** Closes an autonomous turn left open with nothing happening; restarted by each update while one is open. */
+    private fun watchQuiet(open: Boolean) {
+        quietJob?.cancel()
+        quietJob = if (!open) null else scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(AutonomousTurns.QUIET_MS)
+                if (turns.quiet() || stopping || ended.get()) break
+            }
+        }
+    }
+
     // ---- Agent → client ------------------------------------------------------------------
 
     private suspend fun onRequest(method: String, params: JsonElement?): JsonElement {
@@ -82,7 +97,7 @@ class AcpSession private constructor(
                 val requestId = "p" + System.nanoTime()
                 val deferred = CompletableDeferred<String?>()
                 permissions[requestId] = deferred
-                emit(AcpUpdates.permission(requestId, p))
+                watchQuiet(turns.permission(AcpUpdates.permission(requestId, p)))
                 val optionId = deferred.await()
                 emit(AgentEvent.PermissionResolved(requestId, optionId))
                 buildJsonObject {
@@ -117,27 +132,34 @@ class AcpSession private constructor(
         }
         if (method != "session/update" || suppressUpdates) return
         val update = (params as? JsonObject)?.get("update") as? JsonObject ?: return
-        AcpUpdates.map(update).forEach(::emit)
+        val kind = update.str("sessionUpdate")
+        watchQuiet(turns.update(kind, AcpUpdates.map(update), endsTurn = kind == "usage_update" && update["cost"] is JsonObject))
     }
 
     // ---- Client → agent ------------------------------------------------------------------
 
     override suspend fun sendPrompt(text: String) {
+        turns.promptStarted()
+        watchQuiet(false)
         emit(AgentEvent.UserMessage(text))
         emit(AgentEvent.TurnStarted())
+        // The turn ends as its result arrives, on the reader: before any output the agent sends after it on its own.
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun finish(stopReason: String) { if (done.compareAndSet(false, true)) turns.promptEnded(AgentEvent.TurnEnded(stopReason)) }
+        fun stopReason(result: JsonElement?) = (result as? JsonObject)?.str("stopReason") ?: "end_turn"
         try {
             val result = rpc.request("session/prompt", buildJsonObject {
                 put("sessionId", sessionId)
                 put("prompt", buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", text) }) })
-            }) as? JsonObject
-            emit(AgentEvent.TurnEnded(result?.str("stopReason") ?: "end_turn"))
+            }) { finish(stopReason(it)) }
+            finish(stopReason(result))
         } catch (e: kotlinx.coroutines.CancellationException) {
-            emit(AgentEvent.TurnEnded("cancelled"))
+            finish("cancelled")
             throw e
         } catch (e: Exception) {
             // A prompt cut off by Stop isn't an error worth showing.
             if (!ended.get() && !stopping) emit(AgentEvent.Error(e.message ?: "Prompt failed"))
-            emit(AgentEvent.TurnEnded("error"))
+            finish("error")
         }
     }
 
@@ -237,6 +259,7 @@ class AcpSession private constructor(
             putJsonObject("clientCapabilities") {
                 putJsonObject("fs") { put("readTextFile", fileOps != null); put("writeTextFile", fileOps != null) }
                 put("terminal", false)
+                // TODO: declare AIR `asyncTasks` here to be told of background processes (DESIGN §5.3b).
             }
             putJsonObject("clientInfo") { put("name", "wrangler"); put("version", "0.1") }
         }) as? JsonObject ?: throw RpcException(-32603, "initialize returned no result")
@@ -314,7 +337,9 @@ class AcpSession private constructor(
             replayHistory && canLoad -> {
                 // Started first, so the chat files the replayed history under this session (and logs it).
                 announce(id)
-                rpc.request("session/load", params)
+                // The replay is history, not the agent at work.
+                turns.promptStarted()
+                try { rpc.request("session/load", params) } finally { turns.promptEnded() }
             }
             caps?.containsKey("resume") == true -> rpc.request("session/resume", params)
             canLoad -> {

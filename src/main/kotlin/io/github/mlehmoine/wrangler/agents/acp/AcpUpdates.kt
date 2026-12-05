@@ -27,10 +27,19 @@ import kotlinx.serialization.json.longOrNull
 object AcpUpdates {
     private const val MAX_OUTPUT = 20_000
 
-    /** `session/update` params.update → events. */
+    /**
+     * `session/update` params.update → events.
+     *
+     * Claude Code's sub-agents (its Agent/Task tool) report in the same stream, each update tagged with
+     * `_meta.claudeCode.parentToolUseId`: the id of the Agent call that started the sub-agent. Their tool calls keep that
+     * id ([AgentEvent.ToolCallStarted.parentId]). Their messages and thoughts are dropped: they're the sub-agent's working
+     * notes, not the agent's reply, and the sub-agent's report comes back as the Agent call's result.
+     */
     fun map(update: JsonObject): List<AgentEvent> = when (update.str("sessionUpdate")) {
-        "agent_message_chunk" -> listOfNotNull(text(update)?.let { AgentEvent.AssistantDelta(update.str("messageId"), it) })
-        "agent_thought_chunk" -> listOfNotNull(text(update)?.let { AgentEvent.ThoughtDelta(update.str("messageId"), it) })
+        "agent_message_chunk" -> if (parentToolUseId(update) != null) emptyList()
+            else listOfNotNull(text(update)?.let { AgentEvent.AssistantDelta(update.str("messageId"), it) })
+        "agent_thought_chunk" -> if (parentToolUseId(update) != null) emptyList()
+            else listOfNotNull(text(update)?.let { AgentEvent.ThoughtDelta(update.str("messageId"), it) })
         "user_message_chunk" -> listOfNotNull(text(update)?.let { AgentEvent.UserMessage(it) })
         "tool_call" -> listOf(
             AgentEvent.ToolCallStarted(
@@ -39,6 +48,8 @@ object AcpUpdates {
                 title = update.str("title").orEmpty(),
                 status = status(update.str("status")) ?: ToolStatus.PENDING,
                 locations = locations(update["locations"]) ?: emptyList(),
+                parentId = parentToolUseId(update),
+                subagent = startsSubagent(update) == true,
             )
         )
         "tool_call_update" -> listOf(toolUpdate(update))
@@ -73,8 +84,21 @@ object AcpUpdates {
             locations = locations(u["locations"]),
             output = content?.let { contentText(it) },
             diffs = content?.let { diffs(it) }?.takeIf { it.isNotEmpty() },
+            parentId = parentToolUseId(u),
+            subagent = startsSubagent(u),
         )
     }
+
+    private fun claudeMeta(update: JsonObject) = (update["_meta"] as? JsonObject)?.get("claudeCode") as? JsonObject
+
+    /** The Agent call whose sub-agent sent [update], if a sub-agent did. */
+    fun parentToolUseId(update: JsonObject): String? = claudeMeta(update)?.str("parentToolUseId")?.takeIf { it.isNotBlank() }
+
+    /** Whether the tool call starts a sub-agent; null when the update doesn't say which tool it is. */
+    private fun startsSubagent(update: JsonObject): Boolean? = claudeMeta(update)?.str("toolName")?.let { it in SUBAGENT_TOOLS }
+
+    /** Claude Code's tools that start a sub-agent ("Task" before it was renamed). */
+    val SUBAGENT_TOOLS = setOf("Agent", "Task")
 
     /** `session/request_permission` params → event. */
     fun permission(requestId: String, params: JsonObject): AgentEvent.PermissionRequested {
