@@ -100,10 +100,11 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     private var updatingAgents = false
     private val prompt = EditorTextField("", project, PlainTextFileType.INSTANCE).apply {
         setOneLineMode(false)
-        setPlaceholder("Message the agent — Enter to send, Shift+Enter for a new line")
+        setPlaceholder("Message the agent — Enter to send, Shift+Enter for a new line, ↑ for earlier messages")
         setShowPlaceholderWhenFocused(true)
         addSettingsProvider { it.settings.isUseSoftWraps = true; it.setVerticalScrollbarVisible(true) }
     }
+    private val history = PromptHistory()
     private val sendButton = JButton("Send", AllIcons.Actions.Execute)
     private val stopButton = JButton("Interrupt", AllIcons.Actions.Suspend)
 
@@ -175,6 +176,9 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
             override fun actionPerformed(e: AnActionEvent) = send()
         }.registerCustomShortcutSet(CustomShortcutSet(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0)), prompt)
+        // Up on the first line recalls earlier messages; elsewhere Up and Down move the caret as usual.
+        historyKey(KeyEvent.VK_UP, { onFirstLine() }) { recallOlder() }
+        historyKey(KeyEvent.VK_DOWN, { history.browsing && onLastLine() }) { recallNewer() }
         prompt.document.addDocumentListener(object : DocumentListener {
             override fun documentChanged(event: DocumentEvent) = updateButtons(chatState.value)
         }, this)
@@ -207,8 +211,37 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         val text = prompt.text.trim()
         if (text.isEmpty() || chatState.value.session.busy) return
         prompt.text = ""
+        history.reset()
         sessions.send(taskId, text)
     }
+
+    private fun historyKey(key: Int, enabled: () -> Boolean, run: () -> Unit) = object : DumbAwareAction() {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        // Disabled, the key goes on to the editor.
+        override fun update(e: AnActionEvent) { e.presentation.isEnabled = enabled() }
+        override fun actionPerformed(e: AnActionEvent) = run()
+    }.registerCustomShortcutSet(CustomShortcutSet(KeyStroke.getKeyStroke(key, 0)), prompt)
+
+    private fun onFirstLine() = prompt.editor?.let { it.caretModel.visualPosition.line == 0 } ?: false
+    private fun onLastLine() = prompt.editor?.let { it.caretModel.visualPosition.line >= it.offsetToVisualPosition(it.document.textLength).line } ?: false
+
+    internal fun recallOlder() {
+        // Shown with the caret on its first line, so Up again goes on further back.
+        val text = history.older(PromptHistory.sent(chat.state.value.items), prompt.text) ?: return
+        show(text, text.indexOf('\n').let { if (it < 0) text.length else it })
+    }
+
+    internal fun recallNewer() {
+        val text = history.newer(PromptHistory.sent(chat.state.value.items)) ?: return
+        show(text, text.length)
+    }
+
+    private fun show(text: String, caret: Int) {
+        prompt.text = text
+        prompt.editor?.caretModel?.moveToOffset(caret)
+    }
+
+    internal val promptText get() = prompt.text
 
     /**
      * The mode can be chosen at any time: while an agent runs the menu shows its live mode; otherwise it shows

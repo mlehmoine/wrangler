@@ -8,6 +8,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -131,16 +134,18 @@ internal fun terminalItems(view: TerminalView?): List<ChatItem> {
     return listOf(ChatItem.SystemNote("term-header-${view.live}", header)) + view.items
 }
 
+/** Your messages: marked with an accent bar and "You", with space above, so each turn starts visibly. */
 @Composable
 private fun UserMessage(m: ChatItem.UserMsg) {
-    Row(Modifier.fillMaxWidth()) {
-        Spacer(Modifier.width(48.dp))
-        Box(
-            Modifier.weight(1f)
-                .background(JewelTheme.globalColors.borders.normal.copy(alpha = 0.25f), CardShape)
-                .padding(10.dp)
-        ) {
-            SelectionContainer { Text(m.text) }
+    val accent = JewelTheme.globalColors.outlines.focused
+    Row(
+        Modifier.fillMaxWidth().padding(top = 10.dp).height(IntrinsicSize.Min)
+            .background(accent.copy(alpha = 0.10f), CardShape)
+    ) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(accent, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp)))
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text("You", color = accent, fontWeight = FontWeight.Bold)
+            SelectionContainer { Text(m.text, fontWeight = FontWeight.Medium) }
         }
     }
 }
