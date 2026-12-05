@@ -32,6 +32,10 @@ class EventLog(private val dir: Path, private val legacyDir: Path? = null) {
         }.onFailure { LOG.warn("Couldn't write event log for $sessionId", it) }
     }
 
+    fun delete(sessionId: String) {
+        runCatching { Files.deleteIfExists(file(sessionId)); legacyDir?.let { Files.deleteIfExists(it.resolve(fileName(sessionId))) } }
+    }
+
     /** Malformed lines are skipped, never fatal. */
     fun read(sessionId: String): List<AgentEvent> {
         val f = existing(sessionId)

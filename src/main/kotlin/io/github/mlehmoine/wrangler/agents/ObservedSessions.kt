@@ -16,16 +16,29 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Observed mode (DESIGN §4.2.2): for tasks you've chosen to watch, Claude Code started in the task's terminal reports
- * through hooks ([ClaudeHooks]) into an inbox file per task, and this turns that into the task's status. Events
- * written while the IDE was closed are read on the next start. A chat Wrangler runs for the task takes precedence.
+ * Observed mode (DESIGN §4.2.2), for tasks you've chosen to watch:
+ * - Claude Code started in the task's worktree reports through hooks ([ClaudeHooks]) into an inbox file per task,
+ *   which becomes the task's status; its transcript is shown read-only in the task's chat ([ClaudeTranscript]).
+ * - Other agents ([TerminalAgents]) are found by their process: running, or not.
+ * Events written while the IDE was closed are read on the next start. A chat Wrangler runs for the task takes precedence.
  */
 class ObservedSessions internal constructor(private val ctx: RepoContext) {
     private val tasks get() = ctx.tasks
     private val started = AtomicBoolean()
     private val watched = ConcurrentHashMap<String, Watch>()
 
-    private class Watch(var offset: Long = 0, var state: ObservedState = ObservedState(), var lastReply: String? = null, var publishing: Boolean = false)
+    private class Watch(
+        var offset: Long = 0,
+        var state: ObservedState = ObservedState(),
+        var lastReply: String? = null,
+        var publishing: Boolean = false,
+        /** Another agent found running in the worktree, by name. */
+        var process: String? = null,
+        var transcriptPath: String? = null,
+        var transcriptOffset: Long = 0,
+        var terminalShown: Boolean? = null,
+    )
+    private var polls = 0
 
     fun inbox(taskId: String): Path = tasks.taskDir(taskId).resolve("hooks.jsonl")
 
@@ -55,8 +68,22 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
             if (left == null) Files.delete(settings) else Files.writeString(settings, left)
         }
         tasks.updateTask(task.id, touch = false) { observed = false }
-        watched.remove(task.id)?.takeIf { it.publishing }?.let { handBack(task.id) }
+        watched.remove(task.id)?.let { w ->
+            if (w.publishing) handBack(task.id)
+            if (w.terminalShown != null) ctx.sessions.chat(task.id).hideTerminal()
+        }
     }
+
+    /** An agent is running in the task's terminal: Claude Code by its hooks, another by its process. */
+    fun isLive(taskId: String): Boolean = watched[taskId]?.let { it.state.state.running || it.process != null } == true
+
+    /** Which agent, for messages: "Claude Code", "Gemini CLI"… */
+    fun liveAgent(taskId: String): String? = watched[taskId]?.let { w ->
+        if (w.state.state.running) "Claude Code" else w.process
+    }
+
+    /** The Claude Code session last seen in the task's terminal, once it has ended: what Take Over in Chat resumes. */
+    fun endedSessionId(taskId: String): String? = watched[taskId]?.state?.takeIf { !it.state.running }?.sessionId
 
     /**
      * `.claude/settings.local.json` must not show up as uncommitted work (that would block Remove). Claude Code ignores
@@ -93,17 +120,23 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
         val observed = tasks.model.value.tasks.filter { it.observed && !it.archived }
         watched.keys.retainAll(observed.map { it.id }.toSet())
         val stallMinutes = WranglerSettings.getInstance().state.stallMinutes
+        val processes = if (polls++ % PROCESS_EVERY == 0)
+            runCatching { TerminalAgents.detect(observed.associate { it.id to Path.of(it.worktreePath) }) }.getOrNull() else null
         for (task in observed) {
             val w = watched.getOrPut(task.id) { Watch() }
+            if (processes != null) w.process = processes[task.id]
             val before = w.state
             read(task.id, w)
             if (w.state.lastTurnEndedAt != before.lastTurnEndedAt)
                 w.lastReply = w.state.transcriptPath?.let { ObservedState.lastReply(Path.of(it)) } ?: w.lastReply
-            val live = w.state.state.running
+            followTranscript(task.id, w)
+            val hooks = w.state.state.running
+            val live = hooks || w.process != null
             if (live && !ctx.sessions.status(task.id).running) {
                 val stalled = stallMinutes > 0 && w.state.state is SessionState.Working &&
                     now - (w.state.lastEventAt ?: now) >= stallMinutes * 60_000L
-                val status = w.state.toStatus(w.lastReply, stalled)
+                val status = if (hooks) w.state.toStatus(w.lastReply, stalled)
+                    else AgentStatus(SessionState.Idle, activity = "${w.process} is running in the terminal", observed = true, terminalAgent = w.process, processOnly = true)
                 if (tasks.model.value.agents[task.id] != status) tasks.setAgentStatus(task.id, status)
                 if (w.state.lastEventAt != before.lastEventAt) tasks.updateTask(task.id) {}
                 w.publishing = true
@@ -111,6 +144,43 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
                 w.publishing = false
                 handBack(task.id)
             }
+        }
+    }
+
+    /**
+     * Shows the Claude Code session's transcript, read-only, in the task's chat: from where it was left, or the last
+     * [TRANSCRIPT_TAIL] bytes the first time. Only whole lines; the rest is read next time.
+     */
+    private fun followTranscript(taskId: String, w: Watch) {
+        val path = w.state.transcriptPath ?: return
+        val file = runCatching { Path.of(path) }.getOrNull() ?: return
+        val size = runCatching { Files.size(file) }.getOrNull() ?: return
+        var skipPartial = false
+        if (path != w.transcriptPath) {
+            w.transcriptPath = path
+            w.transcriptOffset = (size - TRANSCRIPT_TAIL).coerceAtLeast(0)
+            skipPartial = w.transcriptOffset > 0
+        }
+        val events = ArrayList<AgentEvent>()
+        if (size > w.transcriptOffset) {
+            val bytes = Files.newByteChannel(file).use { ch ->
+                ch.position(w.transcriptOffset)
+                val buf = java.nio.ByteBuffer.allocate((size - w.transcriptOffset).toInt())
+                while (buf.hasRemaining() && ch.read(buf) > 0) {}
+                buf.array().copyOf(buf.position())
+            }
+            val end = bytes.lastIndexOf('\n'.code.toByte())
+            if (end >= 0) {
+                var lines = String(bytes, 0, end + 1, Charsets.UTF_8).lines()
+                if (skipPartial) lines = lines.drop(1)
+                lines.filter { it.isNotBlank() }.forEach { events += ClaudeTranscript.events(it) }
+                w.transcriptOffset += end + 1
+            }
+        }
+        val live = w.state.state.running
+        if (events.isNotEmpty() || w.terminalShown != live) {
+            ctx.sessions.chat(taskId).showTerminal(w.state.sessionId ?: path, events, live)
+            w.terminalShown = live
         }
     }
 
@@ -149,5 +219,8 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
         private val LOG = logger<ObservedSessions>()
         private const val POLL_MS = 1_000L
         private const val MAX_INBOX = 1L shl 20
+        private const val TRANSCRIPT_TAIL = 1L shl 20
+        /** Looking for other agents' processes is slower: every few polls. */
+        private const val PROCESS_EVERY = 5
     }
 }

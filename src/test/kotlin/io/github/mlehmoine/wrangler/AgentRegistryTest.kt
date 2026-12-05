@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -169,7 +171,11 @@ class AgentRegistryTest {
     }
 
     /** A scripted agent: answers each client request with [reply] (method → result or error). */
-    private class ScriptedAgent(private val reply: (method: String, attempt: Int) -> JsonObject) {
+    private class ScriptedAgent(
+        /** Lines (notifications) the agent sends before answering a request. */
+        private val before: (method: String) -> List<String> = { emptyList() },
+        private val reply: (method: String, attempt: Int) -> JsonObject,
+    ) {
         val toClient = PipedOutputStream()
         val clientReads = PipedInputStream(toClient, 1 shl 16)
         val fromClientSink = PipedOutputStream()
@@ -188,6 +194,7 @@ class AgentRegistryTest {
                 synchronized(calls) { calls += method }
                 (msg["params"] as? JsonObject)?.let { params[method] = it }
                 val n = attempts.merge(method, 1, Int::plus)!!
+                before(method).forEach { toClient.write((it + "\n").toByteArray()) }
                 val out = JsonObject(mapOf("jsonrpc" to JsonPrimitive("2.0"), "id" to id) + reply(method, n))
                 toClient.write((out.toString() + "\n").toByteArray()); toClient.flush()
             }
@@ -277,5 +284,40 @@ class AgentRegistryTest {
         )
         val note = withTimeout(10_000) { session.events.first { it is AgentEvent.Note } } as AgentEvent.Note
         assertTrue("sse" in note.text && "old" in note.text, note.text)
+    }
+
+    @Test fun aTakeOverShowsTheReplayedHistory() = runBlocking {
+        fun update(json: String) = """{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "cli-1", "update": $json}}"""
+        val agent = ScriptedAgent(
+            before = { m -> if (m == "session/load") listOf(
+                update("""{"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "fix the cart"}}"""),
+                update("""{"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}}"""),
+            ) else emptyList() },
+        ) { method, _ ->
+            when (method) {
+                // It could resume without replay, but a take-over needs the history.
+                "initialize" -> result("""{"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}}}""")
+                else -> result("{}")
+            }
+        }.also { it.run() }
+        val session = withTimeout(10_000) {
+            AcpSession.connect(agent.clientReads, agent.fromClientSink, Path.of("/work"), scope, resumeId = "cli-1", replayHistory = true)
+        }
+        assertEquals(listOf("initialize", "session/load"), agent.calls)
+        val events = withTimeout(10_000) { session.events.take(3).toList() }
+        assertTrue(events[0] is AgentEvent.SessionStarted, events.toString())
+        assertEquals("fix the cart", (events[1] as AgentEvent.UserMessage).text)
+        assertEquals("Done.", (events[2] as AgentEvent.AssistantDelta).text)
+    }
+
+    @Test fun anOrdinaryResumeHidesTheReplay() = runBlocking {
+        val agent = ScriptedAgent { method, _ ->
+            when (method) {
+                "initialize" -> result("""{"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}}}""")
+                else -> result("{}")
+            }
+        }.also { it.run() }
+        withTimeout(10_000) { AcpSession.connect(agent.clientReads, agent.fromClientSink, Path.of("/work"), scope, resumeId = "s9") }
+        assertEquals(listOf("initialize", "session/resume"), agent.calls)
     }
 }

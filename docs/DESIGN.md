@@ -559,24 +559,34 @@ For when you run e.g. `claude` yourself in a task's terminal.
   file. **File, not a localhost socket (decided):** no port to manage, nothing listening
   on the network, and events written while the IDE is closed are picked up on reopen.
   That yields Working / Needs you / Idle reliably.
-- *Built:* the **Watch Claude Code in Terminal** task action adds and removes these hooks. The
+- *Built:* the **Watch Agents in Terminal** task action adds and removes these hooks. The
   hook command adds a timestamp, and `.claude/settings.local.json` is added to the
   repository's `info/exclude` when git doesn't already ignore it, so it never blocks Remove.
   Todo progress comes from `TodoWrite` in `PreToolUse`. A chat Wrangler runs for the task takes
   precedence over the terminal's status.
 - **Transcript tailing:** read the agent's own JSONL transcript for the worktree to show a
-  read-only conversation and todo progress. *Built so far:* only the last reply, for the
-  task list; no read-only conversation view yet. Treated as best-effort: format is not a
-  public contract, so parsing failures degrade to status-only, never crash.
+  read-only conversation and todo progress. *Built:* the transcript named by the hooks is
+  followed from its last 1 MB and shown read-only below the chat's own conversation; the
+  last reply goes to the task list. Treated as best-effort: format is not a public contract,
+  so parsing failures degrade to status-only, never crash.
 - Other agents: status via their hook systems where they exist; otherwise "running /
-  exited" from process detection only.
+  exited" from process detection only. *Built:* process detection only (Gemini CLI, Codex,
+  OpenCode, Cursor Agent, Aider, Goose, Amp, Qwen Code, Copilot CLI and others), by your
+  processes whose working directory is in the worktree; not on Windows.
+- Starting a chat's agent while one runs in the terminal asks first: two agents would
+  change the same files at once.
 
 ### 4.2.3 Moving between modes
 Claude Code's ACP bridge and its CLI share session storage, so a managed session can be
 continued in a terminal (`claude --resume <id>`) and vice versa. Wrangler offers
 **"Continue in terminal"** (stops the ACP process, opens a terminal tab with resume) and
 **"Take over in chat"** (after the terminal session ends, resume it over ACP).
-*To verify in a spike:* that the ACP bridge's session ids are the CLI's session ids.
+*Verified* (claude-agent-acp 0.107.0): a new ACP session's id is passed to the SDK as the
+session id, so its transcript is `~/.claude/projects/<project>/<id>.jsonl` and
+`claude --resume <id>` continues it. The exception is the adapter's "clear context" restart
+after a plan, which uses a fresh internal id; Continue in Terminal checks the transcript
+exists. *Built:* both actions. Take over replays the session's history into the chat
+(`session/load` with updates shown), replacing any earlier copy of it in the chat's log.
 
 ### 4.2.4 Spike before M2
 A 1–2 day throwaway spike to de-risk the choice:
@@ -632,7 +642,8 @@ sorted by recency, §6.1).
 | 🔧 | **Setting up** / **Setup failed** | §3.7 |
 | ▫ | **No agent** / **Archived** | |
 
-(Final icons will be IntelliJ-style SVGs, theme-aware; emoji are just for this doc.)
+(The icons are Wrangler's own theme-aware SVGs, `icons/status/`; Working and Setting up use the
+platform's animated spinner. Emoji are just for this doc.)
 
 **"Updated"** for sorting = the last meaningful event on the task: an agent message or
 tool call, a status change, your prompt, or a new commit on its branch. Git polling with
@@ -870,9 +881,7 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 3. **M3 — Progress and attention.** Plan/todo tracking, unread state, stalled detection,
    notifications, status bar widget. *Done.*
 4. **M4 — Breadth.** Observed mode for hand-launched agents, more agents, more ticket
-   resolvers (GitHub, Jira), bulk cleanup. *Done, except:* the observed mode's read-only
-   transcript conversation, status for terminal agents other than Claude Code, and
-   "Continue in terminal" / "Take over in chat" (§4.2.3, waiting on the session-id spike).
+   resolvers (GitHub, Jira), bulk cleanup. *Done*, with moving between modes (§4.2.3).
 
 ---
 
@@ -897,6 +906,5 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 | 12 | Tasks in the main checkout | Allowed, one per repository at a time; current branch by default; no setup/teardown; finishing never touches files | 3.8 |
 
 ### Still to verify (spikes, not decisions)
-- Claude Code's ACP connector shares session IDs with the CLI (§4.2.3).
 - Claude Code's ACP connector emits plan/todo updates (§4.2.4).
 - Exact Gradle and `plugin.xml` setup for bundled Compose/Jewel on 2026.2 (§6.3).

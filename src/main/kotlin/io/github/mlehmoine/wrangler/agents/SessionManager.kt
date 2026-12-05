@@ -51,8 +51,12 @@ data class AgentStatus(
     val lastEventAt: Long? = null,
     /** Working, but silent for longer than the stall setting (DESIGN §5.1). */
     val stalled: Boolean = false,
-    /** From Claude Code running in the task's terminal (observed mode, DESIGN §4.2.2), not a chat Wrangler runs. */
+    /** From an agent running in the task's terminal (observed mode, DESIGN §4.2.2), not a chat Wrangler runs. */
     val observed: Boolean = false,
+    /** That agent's name. */
+    val terminalAgent: String? = null,
+    /** Found only by its process: running, and nothing more is known. */
+    val processOnly: Boolean = false,
 )
 
 data class PlanProgress(val done: Int, val total: Int, val current: String?)
@@ -71,7 +75,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     inner class TaskChat(val taskId: String) {
         /** Logs from before they were kept per task are read from the shared folder. */
         private val log = EventLog(sessionsDir.resolve(EventLog.safeName(taskId)), legacyDir = sessionsDir)
-        private val reducer = ChatReducer()
+        private var reducer = ChatReducer()
         private val _state = MutableStateFlow(ChatState())
         val state: StateFlow<ChatState> = _state.asStateFlow()
         val lock = Mutex()
@@ -89,6 +93,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         @Volatile var starting: Job? = null
         /** Counts Stops, so a send queued behind a start that Stop cancelled doesn't start the agent again. */
         val stops = java.util.concurrent.atomic.AtomicInteger()
+        /** The user chose not to start an agent alongside the one in the task's terminal. */
+        @Volatile var declinedForTerminal = false
         /** Held for a whole prompt turn (see [send]). */
         val turn = Mutex()
         /** The session, while its events are still arriving. Judged by the collector, which ends when the session does. */
@@ -112,8 +118,29 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         }
 
         /** Called from the agent's IO coroutine and from the UI; the reducer is not thread-safe. */
+        private var terminalReducer: ChatReducer? = null
+        private var terminalSession: String? = null
+
+        /** A terminal session's conversation ([ObservedSessions]): [events] are added to what was shown for [sessionId]. */
+        @Synchronized
+        fun showTerminal(sessionId: String, events: List<AgentEvent>, live: Boolean) {
+            if (terminalSession != sessionId) { terminalReducer = ChatReducer("term-"); terminalSession = sessionId }
+            val s = terminalReducer!!.applyAll(events)
+            // A transcript has no turn ends: nothing in it is still streaming.
+            val items = s.items.map { if (it is ChatItem.AssistantMsg && it.streaming) it.copy(streaming = false) else it }
+            _state.value = reducer.setTerminal(io.github.mlehmoine.wrangler.ui.chat.TerminalView(sessionId, items, live))
+        }
+
+        @Synchronized
+        fun hideTerminal() {
+            terminalReducer = null; terminalSession = null
+            _state.value = reducer.setTerminal(null)
+        }
+
         @Synchronized
         fun accept(e: AgentEvent) {
+            // A chat session of its own (or one taken over from the terminal, which replays it): the terminal's view is done.
+            if (e is AgentEvent.SessionStarted && terminalSession != null) { terminalReducer = null; terminalSession = null; reducer.setTerminal(null) }
             val s = reducer.apply(e)
             _state.value = s
             lastEventAt = System.currentTimeMillis()
@@ -153,6 +180,18 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 else -> {}
             }
             if (wasStalled || (e !is AgentEvent.AssistantDelta && e !is AgentEvent.ThoughtDelta && e !is AgentEvent.Usage)) publishStatus(s)
+        }
+
+        /**
+         * Drops session [id] from the chat and its log, before a take-over replays it whole (it was taken over before,
+         * then continued in the terminal: its log here is only the start of it).
+         */
+        @Synchronized
+        fun forgetSession(id: String) {
+            log.delete(id)
+            tasks.updateTask(taskId, touch = false) { sessionIds.remove(id) }
+            reducer = ChatReducer()
+            tasks.model.value.task(taskId)?.let(::loadHistory)
         }
 
         /** The setup card above the conversation; [io.github.mlehmoine.wrangler.setup.SetupService] updates it while setup runs. */
@@ -226,6 +265,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         chat.turn.withLock {
             val session = ensureSession(taskId, fresh = false, stopsBefore) ?: run {
                 if (chat.stops.get() != stopsBefore) chat.accept(AgentEvent.Note("Not sent, because the agent was stopped: $text"))
+                else if (chat.declinedForTerminal) chat.accept(AgentEvent.Note("Not sent: $text"))
                 return@launch
             }
             val firstPrompt = chat.state.value.items.none { it is ChatItem.UserMsg }
@@ -414,18 +454,68 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     }
 
     /** [stopsBefore]: [TaskChat.stops] when the user asked; a Stop since then means don't start. */
-    private suspend fun ensureSession(taskId: String, fresh: Boolean, stopsBefore: Int = chat(taskId).stops.get()): AgentSession? {
+    private suspend fun ensureSession(
+        taskId: String, fresh: Boolean, stopsBefore: Int = chat(taskId).stops.get(), takeOver: String? = null,
+    ): AgentSession? {
         val chat = chat(taskId)
         return chat.lock.withLock {
             chat.liveSession?.let { return@withLock it }
             if (chat.stops.get() != stopsBefore) return@withLock null   // Stop was pressed while this waited
+            chat.declinedForTerminal = !okAlongsideTerminal(taskId, chat)
+            if (chat.declinedForTerminal) return@withLock null
             chat.starting = currentCoroutineContext()[Job]
-            try { startSession(taskId, chat, fresh) } finally { chat.starting = null }
+            try { startSession(taskId, chat, fresh, takeOver) } finally { chat.starting = null }
         }
     }
 
+    /**
+     * An agent is already running in the task's terminal (observed mode): a chat agent would change the same files at
+     * the same time, so ask first.
+     */
+    private suspend fun okAlongsideTerminal(taskId: String, chat: TaskChat): Boolean {
+        val agent = ctx.observed.liveAgent(taskId) ?: return true
+        val task = tasks.model.value.task(taskId) ?: return true
+        val ok = withContext(Dispatchers.EDT) {
+            com.intellij.openapi.ui.Messages.showYesNoDialog(
+                ctx.projectFor(task.worktreePath),
+                "$agent is running in this task's terminal. Starting the chat's agent as well means two agents changing " +
+                    "the same files at once.\n\nTo move the terminal session into this chat instead, exit it there, then use " +
+                    "Take Over in Chat.",
+                "Agent Running in the Terminal", "Start Anyway", "Cancel", com.intellij.openapi.ui.Messages.getWarningIcon(),
+            ) == com.intellij.openapi.ui.Messages.YES
+        }
+        if (!ok) chat.accept(AgentEvent.Note("The chat's agent wasn't started: $agent is running in this task's terminal."))
+        return ok
+    }
+
+    /**
+     * Take Over in Chat (DESIGN §4.2.3): resumes Claude Code session [sessionId], which ran in the terminal, in the task's
+     * chat, showing its history as the agent replays it. Claude Code's ACP sessions and its CLI's share ids and storage.
+     */
+    fun takeOver(taskId: String, sessionId: String) = scope.launch {
+        stopNow(taskId)
+        if (tasks.model.value.task(taskId)?.sessionIds?.contains(sessionId) == true) chat(taskId).forgetSession(sessionId)
+        tasks.updateTask(taskId, touch = false) { agentId = ClaudeCodeAdapter.ID }
+        ensureSession(taskId, fresh = false, takeOver = sessionId)
+    }
+
+    /**
+     * Continue in Terminal (DESIGN §4.2.3): stops the chat's agent and returns the session to continue with
+     * `claude --resume`; null when the chat has no Claude Code session to continue.
+     */
+    suspend fun handOffToTerminal(taskId: String): String? {
+        val chat = chat(taskId)
+        val id = tasks.model.value.task(taskId)?.sessionIds?.lastOrNull() ?: return null
+        val agent = chat.state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
+        if (agent != ClaudeCodeAdapter.ID) return null
+        stopNow(taskId)
+        chat.accept(AgentEvent.Note("Continued in the terminal (claude --resume $id). Take Over in Chat brings it back here when it ends."))
+        return id
+    }
+
     /** With [TaskChat.lock] held. */
-    private suspend fun startSession(taskId: String, chat: TaskChat, fresh: Boolean): AgentSession? {
+    /** [takeOver]: a Claude Code session from the terminal to resume, with its history shown. */
+    private suspend fun startSession(taskId: String, chat: TaskChat, fresh: Boolean, takeOver: String? = null): AgentSession? {
         // Nothing from the previous session applies to the new one: its log, nor what it reported.
         chat.session = null
         chat.modesReportedBy.value = null
@@ -454,11 +544,12 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             },
             signIn = { request -> io.github.mlehmoine.wrangler.ui.AgentSignIn.choose(ctx.projectFor(task.worktreePath), request, task.worktreePath) },
             mcpServers = mcpServersFor(task, adapter, chat),
+            replayHistory = takeOver != null,
         )
         tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, "Starting ${adapter.displayName}"))
         // Only resume a session that belongs to this agent; after switching agents, start fresh.
         val lastAgent = chat.state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
-        val resumeId = if (fresh || lastAgent != adapter.id) null else task.sessionIds.lastOrNull()
+        val resumeId = takeOver ?: if (fresh || lastAgent != adapter.id) null else task.sessionIds.lastOrNull()
         val session = try {
             if (resumeId != null) {
                 try {
@@ -469,7 +560,9 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                     throw e
                 } catch (e: Exception) {
                     LOG.info("Resume of $resumeId failed, starting a new session", e)
-                    chat.accept(AgentEvent.Note("Couldn't resume the previous session (${e.message}); starting a new one."))
+                    // DESIGN §4.2.1: the old session stays in the chat as a read-only record; the new one starts without it.
+                    chat.accept(AgentEvent.Note("Couldn't resume the previous session (${e.message}). Its messages above are kept " +
+                        "as a read-only record; the agent starts a new session without them, so repeat anything it needs to know."))
                     adapter.start(spec, scope)
                 }
             } else adapter.start(spec, scope)

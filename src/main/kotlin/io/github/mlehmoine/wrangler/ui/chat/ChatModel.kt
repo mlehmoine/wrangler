@@ -63,6 +63,8 @@ data class ChatState(
     val agentId: String? = null,
     /** The task's last setup run (DESIGN §3.1 step 3), shown above the conversation. */
     val setup: ChatItem.ToolCard? = null,
+    /** Claude Code's conversation in the task's terminal (observed mode, DESIGN §4.2.2), shown read-only below the chat's own. */
+    val terminal: TerminalView? = null,
 ) {
     val pendingPermissions get() = items.filterIsInstance<ChatItem.PermissionCard>().filter { it.outcome == null }
 }
@@ -71,7 +73,11 @@ data class ChatState(
  * Pure, incremental reducer: event log → chat state. Streaming deltas update one AssistantMsg in place.
  * Feed it a whole history with [applyAll] or live events one at a time with [apply].
  */
-class ChatReducer {
+/** A terminal session's conversation, read from its transcript. */
+data class TerminalView(val sessionId: String, val items: List<ChatItem>, val live: Boolean)
+
+/** [keyPrefix] keeps item keys apart when two reducers' items share one list (the chat and a terminal session). */
+class ChatReducer(private val keyPrefix: String = "") {
     private val items = ArrayList<ChatItem>()
     private val toolIndex = HashMap<String, Int>()
     private val permissionIndex = HashMap<String, Int>()
@@ -80,14 +86,18 @@ class ChatReducer {
     private var sessions = 0
     private val session = SessionState.Fold()
     private var setup: ChatItem.ToolCard? = null
+    private var terminal: TerminalView? = null
 
-    private fun key(prefix: String) = "$prefix${nextKey++}"
+    private fun key(prefix: String) = "$keyPrefix$prefix${nextKey++}"
 
     fun applyAll(es: List<AgentEvent>): ChatState { es.forEach(::applyOne); return snapshot() }
 
     fun apply(e: AgentEvent): ChatState { applyOne(e); return snapshot() }
 
-    fun snapshot(): ChatState = state.copy(items = items.toList(), session = session.state, setup = setup)
+    fun snapshot(): ChatState = state.copy(items = items.toList(), session = session.state, setup = setup, terminal = terminal)
+
+    /** Not an agent event of this chat: a terminal session's conversation, or null to stop showing it. */
+    fun setTerminal(view: TerminalView?): ChatState { terminal = view; return snapshot() }
 
     /** Not an agent event: setup runs before any session, and isn't in the session logs. */
     fun setSetup(card: ChatItem.ToolCard?): ChatState { setup = card; return snapshot() }

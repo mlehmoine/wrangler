@@ -75,7 +75,7 @@ fun ChatTranscript(
 @Composable
 private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit, onOpenPath: (String) -> Unit) {
     val listState = rememberLazyListState()
-    val items = listOfNotNull(state.setup) + state.items
+    val items = listOfNotNull(state.setup) + state.items + terminalItems(state.terminal)
     // Follow the stream while you're at the bottom; don't yank the view if you've scrolled up to read.
     val lastSize = (items.lastOrNull() as? ChatItem.AssistantMsg)?.markdown?.length ?: 0
     LaunchedEffect(items.size, lastSize) {
@@ -101,6 +101,14 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
             }
         }
     }
+}
+
+/** A terminal session's conversation, under a note saying it's read-only and how to continue it here. */
+internal fun terminalItems(view: TerminalView?): List<ChatItem> {
+    view ?: return emptyList()
+    val header = if (view.live) "Claude Code is running in this task's terminal. Its conversation is shown here read-only."
+        else "Claude Code's session in the terminal has ended. Use Take Over in Chat (task menu) to continue it here."
+    return listOf(ChatItem.SystemNote("term-header-${view.live}", header)) + view.items
 }
 
 @Composable

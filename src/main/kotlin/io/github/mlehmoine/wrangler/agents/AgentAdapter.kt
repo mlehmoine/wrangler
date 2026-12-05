@@ -37,6 +37,8 @@ data class SessionSpec(
     val signIn: (suspend (SignInRequest) -> AuthMethod?)? = null,
     /** Offered to the agent in `session/new` (DESIGN §4.2.1 MCP passthrough). */
     val mcpServers: List<McpServer> = emptyList(),
+    /** On resume, show the session's history as the agent replays it (a session taken over from the terminal). */
+    val replayHistory: Boolean = false,
 )
 
 /** A way to sign in that an agent offers (ACP `authMethods`). */

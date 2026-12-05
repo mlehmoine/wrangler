@@ -205,8 +205,8 @@ class AdoptWorktreeAction : DumbAwareAction() {
 }
 
 /**
- * Observed mode (DESIGN §4.2.2): Claude Code you start in the task's terminal reports its status to the task list
- * through hooks in the worktree's `.claude/settings.local.json`.
+ * Observed mode (DESIGN §4.2.2): agents you start in the task's worktree show in the task list. Claude Code reports
+ * through hooks in the worktree's `.claude/settings.local.json`; other agents are found by their process.
  */
 class WatchTerminalAgentAction : ToggleAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
@@ -227,15 +227,82 @@ class WatchTerminalAgentAction : ToggleAction() {
             withContext(Dispatchers.EDT) {
                 val error = result.exceptionOrNull()
                 when {
-                    error != null -> Messages.showErrorDialog(project, "Couldn't change the hooks in ${io.github.mlehmoine.wrangler.agents.ClaudeHooks.SETTINGS}: ${error.message}", "Watch Claude Code in Terminal")
+                    error != null -> Messages.showErrorDialog(project, "Couldn't change the hooks in ${io.github.mlehmoine.wrangler.agents.ClaudeHooks.SETTINGS}: ${error.message}", "Watch Agents in Terminal")
                     state -> com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
                         .createNotification("Watching “${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task.name)}”",
-                            "Claude Code started in this task's worktree now shows its status in the task list. " +
-                                "Already running? Restart it to pick up the hooks.", com.intellij.notification.NotificationType.INFORMATION)
+                            "Claude Code started in this task's worktree now shows its status in the task list and its conversation " +
+                                "in the chat (already running? restart it to pick up the hooks). Other agents, such as Gemini CLI or " +
+                                "Codex, show as running.", com.intellij.notification.NotificationType.INFORMATION)
                         .notify(project)
                 }
             }
         }
+    }
+}
+
+/**
+ * Continue in Terminal (DESIGN §4.2.3): stops the chat's Claude Code and opens a terminal tab in the task's worktree
+ * running `claude --resume <session>`. The terminal is watched (observed mode), so the task list keeps up.
+ */
+class ContinueInTerminalAction : TaskAction() {
+    override fun enabled(e: AnActionEvent): Boolean {
+        val t = single(e) ?: return false
+        return !t.archived && t.sessionIds.isNotEmpty() && (t.agentId == null || t.agentId == io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter.ID)
+    }
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val task = single(e) ?: return
+        val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
+        ctx.scope.launch {
+            suspend fun fail(text: String) = withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, text, "Continue in Terminal") }
+            val claude = io.github.mlehmoine.wrangler.agents.CommandAgent.resolve("claude")
+                ?: return@launch fail("Claude Code's command, claude, isn't on your shell PATH. Install Claude Code, then try again.")
+            val id = task.sessionIds.last()
+            if (io.github.mlehmoine.wrangler.agents.ClaudeSessions.transcript(id) == null)
+                return@launch fail("Claude Code has no saved transcript for this chat's session, so claude --resume can't continue it. " +
+                    "(This happens after a plan is accepted with a fresh context.)")
+            if (ctx.sessions.status(task.id).busy) {
+                val stop = withContext(Dispatchers.EDT) {
+                    Messages.showYesNoDialog(project, "The agent is working in “${task.name}”. Stop it and continue in the terminal?",
+                        "Continue in Terminal", "Stop and Continue", "Cancel", Messages.getQuestionIcon()) == Messages.YES
+                }
+                if (!stop) return@launch
+            }
+            ctx.sessions.handOffToTerminal(task.id) ?: return@launch fail("This chat has no Claude Code session to continue.")
+            if (!task.mainCheckout && !task.observed) runCatching { ctx.observed.enable(task) }
+            withContext(Dispatchers.EDT) {
+                val exe = claude.toString()
+                val line = if (com.intellij.openapi.util.SystemInfo.isWindows) "& '${exe.replace("'", "''")}' --resume $id"
+                    else "'${exe.replace("'", "'\\''")}' --resume $id"
+                @Suppress("DEPRECATION")
+                org.jetbrains.plugins.terminal.TerminalToolWindowManager.getInstance(project)
+                    .createShellWidget(task.worktreePath, "Claude: ${task.name}", true, true)
+                    .sendCommandToExecute(line)
+            }
+        }
+    }
+}
+
+/**
+ * Take Over in Chat (DESIGN §4.2.3): once Claude Code started in the task's terminal has exited, resumes its session in
+ * the task's chat, history included.
+ */
+class TakeOverInChatAction : TaskAction() {
+    override fun enabled(e: AnActionEvent): Boolean = single(e)?.let { it.observed && !it.archived } == true
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val task = single(e) ?: return
+        val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
+        val id = ctx.observed.endedSessionId(task.id)
+        if (id == null) {
+            Messages.showInfoMessage(project,
+                if (ctx.observed.isLive(task.id)) "${ctx.observed.liveAgent(task.id)} is still running in the terminal. Exit it there first (/exit), then take over."
+                else "No Claude Code session has run in this task's terminal since Wrangler started watching it.",
+                "Take Over in Chat")
+            return
+        }
+        ctx.sessions.takeOver(task.id, id)
+        ChatFiles.getInstance(project).open(task)
     }
 }
 

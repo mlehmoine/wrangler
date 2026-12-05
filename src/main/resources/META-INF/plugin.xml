@@ -71,6 +71,8 @@
             <reference ref="Wrangler.OpenInIde"/>
             <action id="Wrangler.OpenTerminal" class="io.github.mlehmoine.wrangler.actions.OpenTerminalAction" icon="AllIcons.Nodes.Console"/>
             <action id="Wrangler.WatchTerminalAgent" class="io.github.mlehmoine.wrangler.actions.WatchTerminalAgentAction"/>
+            <action id="Wrangler.ContinueInTerminal" class="io.github.mlehmoine.wrangler.actions.ContinueInTerminalAction"/>
+            <action id="Wrangler.TakeOverInChat" class="io.github.mlehmoine.wrangler.actions.TakeOverInChatAction"/>
             <separator/>
             <action id="Wrangler.ShowChanges" class="io.github.mlehmoine.wrangler.actions.ShowChangesAction" icon="AllIcons.Actions.Diff"/>
             <action id="Wrangler.ShowBranchChanges" class="io.github.mlehmoine.wrangler.actions.ShowBranchChangesAction"/>

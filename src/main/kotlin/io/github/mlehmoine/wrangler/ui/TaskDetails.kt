@@ -25,6 +25,7 @@ object TaskDetails {
         val state = agent?.state
         lines += when {
             task.archived -> DetailLine(DetailLine.Kind.AGENT, "Archived")
+            agent?.processOnly == true -> DetailLine(DetailLine.Kind.AGENT, agent.activity ?: "An agent is running in the terminal")
             state is SessionState.AwaitingPermission ->
                 DetailLine(DetailLine.Kind.WAITING, "Waiting for your approval: " + (agent.activity?.removePrefix("Waiting for you: ") ?: "a permission request"))
             state is SessionState.Ended && state.reason == io.github.mlehmoine.wrangler.agents.EndReason.FAILED ->
@@ -46,7 +47,8 @@ object TaskDetails {
             else -> DetailLine(DetailLine.Kind.AGENT, "No agent yet. Open the chat to start one.")
         }
 
-        if (agent?.observed == true && state?.running == true) lines += DetailLine(DetailLine.Kind.AGENT, "Claude Code in the terminal")
+        if (agent?.observed == true && !agent.processOnly && state?.running == true)
+            lines += DetailLine(DetailLine.Kind.AGENT, "${agent.terminalAgent ?: "Agent"} in the terminal")
 
         agent?.plan?.let { p ->
             lines += DetailLine(DetailLine.Kind.PLAN,

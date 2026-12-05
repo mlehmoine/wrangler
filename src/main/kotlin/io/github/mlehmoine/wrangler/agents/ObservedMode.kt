@@ -115,7 +115,7 @@ data class ObservedState(
 
     fun toStatus(lastReply: String?, stalled: Boolean) = AgentStatus(
         state = state, activity = activity, lastTurnEndedAt = lastTurnEndedAt, turnStartedAt = turnStartedAt, plan = plan,
-        lastReply = lastReply, lastEventAt = lastEventAt, stalled = stalled, observed = true,
+        lastReply = lastReply, lastEventAt = lastEventAt, stalled = stalled, observed = true, terminalAgent = "Claude Code",
     )
 
     companion object {
@@ -172,3 +172,102 @@ data class ObservedState(
 /** The settings file's path and whether Wrangler's hooks are in it. */
 internal fun hooksInstalled(worktree: Path): Boolean =
     worktree.resolve(ClaudeHooks.SETTINGS).let { Files.isRegularFile(it) && ClaudeHooks.installed(runCatching { Files.readString(it) }.getOrNull()) }
+
+/**
+ * Claude Code's JSONL transcript as [AgentEvent]s, for the read-only view of a terminal session (DESIGN §4.2.2).
+ * Best effort: the format isn't a public contract, so lines it doesn't recognise are skipped, never fatal.
+ */
+object ClaudeTranscript {
+    private const val MAX_OUTPUT = 20_000
+
+    fun events(line: String): List<AgentEvent> {
+        val o = runCatching { Json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return emptyList()
+        fun str(key: String, from: JsonObject = o) = (from[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if ((o["isSidechain"] as? JsonPrimitive)?.content == "true" || (o["isMeta"] as? JsonPrimitive)?.content == "true") return emptyList()
+        val t = str("timestamp")?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: System.currentTimeMillis()
+        val message = o["message"] as? JsonObject ?: return emptyList()
+        val content = message["content"]
+        return when (str("type")) {
+            "user" -> when (content) {
+                is JsonPrimitive -> listOfNotNull(userText(content.content, t))
+                is JsonArray -> content.mapNotNull { it as? JsonObject }.flatMap { c ->
+                    when (str("type", c)) {
+                        "text" -> listOfNotNull(str("text", c)?.let { userText(it, t) })
+                        "tool_result" -> listOfNotNull(str("tool_use_id", c)?.let { id ->
+                            val failed = (c["is_error"] as? JsonPrimitive)?.content == "true"
+                            AgentEvent.ToolCallUpdated(id, status = if (failed) ToolStatus.FAILED else ToolStatus.COMPLETED,
+                                output = text(c["content"])?.take(MAX_OUTPUT), t = t)
+                        })
+                        else -> emptyList()
+                    }
+                }
+                else -> emptyList()
+            }
+            "assistant" -> (content as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.flatMap { c ->
+                val id = str("id", message)
+                when (str("type", c)) {
+                    "text" -> listOfNotNull(str("text", c)?.takeIf { it.isNotBlank() }?.let { AgentEvent.AssistantDelta(id, it, t) })
+                    "thinking" -> listOfNotNull(str("thinking", c)?.takeIf { it.isNotBlank() }?.let { AgentEvent.ThoughtDelta(id, it, t) })
+                    "tool_use" -> toolUse(c, t)
+                    else -> emptyList()
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
+    /** Claude Code's own command echoes (`/clear`, its caveats) aren't what you typed. */
+    private fun userText(text: String, t: Long): AgentEvent? {
+        val s = text.trim()
+        if (s.isEmpty() || s.startsWith("<command-") || s.startsWith("<local-command") || s.startsWith("Caveat:")) return null
+        return AgentEvent.UserMessage(s, t)
+    }
+
+    private fun toolUse(c: JsonObject, t: Long): List<AgentEvent> {
+        val id = (c["id"] as? JsonPrimitive)?.content ?: return emptyList()
+        val name = (c["name"] as? JsonPrimitive)?.content ?: "Tool"
+        val input = c["input"] as? JsonObject
+        fun s(key: String) = (input?.get(key) as? JsonPrimitive)?.content
+        if (name == "TodoWrite") {
+            val items = (input?.get("todos") as? JsonArray)?.mapNotNull { it as? JsonObject }?.mapNotNull { td ->
+                PlanItem((td["content"] as? JsonPrimitive)?.content ?: return@mapNotNull null, (td["status"] as? JsonPrimitive)?.content ?: "pending")
+            } ?: return emptyList()
+            return listOf(AgentEvent.PlanUpdated(items, t))
+        }
+        val kind = when (name) {
+            "Bash" -> "execute"; "Read" -> "read"; "Edit", "MultiEdit", "Write", "NotebookEdit" -> "edit"
+            "Grep", "Glob" -> "search"; "WebFetch", "WebSearch" -> "fetch"; else -> "other"
+        }
+        val path = s("file_path") ?: s("notebook_path")
+        val diffs = when {
+            path == null -> emptyList()
+            name == "Edit" -> listOfNotNull(s("new_string")?.let { FileDiff(path, s("old_string"), it) })
+            name == "Write" -> listOfNotNull(s("content")?.let { FileDiff(path, null, it) })
+            else -> emptyList()
+        }
+        return listOf(
+            AgentEvent.ToolCallStarted(id, kind, ObservedState.describeTool(name, input) ?: name, ToolStatus.IN_PROGRESS, listOfNotNull(path), t),
+        ) + if (diffs.isNotEmpty()) listOf(AgentEvent.ToolCallUpdated(id, diffs = diffs, t = t)) else emptyList()
+    }
+
+    private fun text(e: JsonElement?): String? = when (e) {
+        is JsonPrimitive -> e.content
+        is JsonArray -> e.mapNotNull { (it as? JsonObject)?.get("text") as? JsonPrimitive }.joinToString("\n") { it.content }
+        else -> null
+    }?.takeIf { it.isNotBlank() }
+
+    private fun JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()
+}
+
+/** Claude Code's own session storage, shared by its CLI and its ACP connector (DESIGN §4.2.3). */
+object ClaudeSessions {
+    /** The transcript of session [id] (`<config dir>/projects/<project>/<id>.jsonl`), or null when the CLI can't resume it. */
+    fun transcript(id: String, env: Map<String, String> = io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter.shellEnv()): Path? {
+        if (!id.matches(Regex("[A-Za-z0-9-]+"))) return null
+        val config = env["CLAUDE_CONFIG_DIR"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+            ?: Path.of(System.getProperty("user.home"), ".claude")
+        val projects = config.resolve("projects")
+        if (!Files.isDirectory(projects)) return null
+        return Files.list(projects).use { dirs -> dirs.toList() }.map { it.resolve("$id.jsonl") }.firstOrNull { Files.isRegularFile(it) }
+    }
+}

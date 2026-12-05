@@ -46,6 +46,8 @@ class AcpSession private constructor(
     private val signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
     private val command: AcpCommand? = null,
     private val mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
+    /** Resuming a session Wrangler has no log of (taken over from the terminal): show its history as it replays. */
+    private val replayHistory: Boolean = false,
 ) : AgentSession {
     private val channel = Channel<AgentEvent>(Channel.UNLIMITED)
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
@@ -280,15 +282,22 @@ class AcpSession private constructor(
         sessionId = id
         val caps = agentCapabilities["sessionCapabilities"] as? JsonObject
         val params = buildJsonObject { put("sessionId", id); sessionParams().forEach { (k, v) -> put(k, v) } }
+        val canLoad = (agentCapabilities["loadSession"] as? JsonPrimitive)?.content == "true"
+        var started = false
         val result = when {
+            replayHistory && canLoad -> {
+                // Started first, so the chat files the replayed history under this session (and logs it).
+                emit(AgentEvent.SessionStarted(id, agentId, resumed = true)); started = true
+                rpc.request("session/load", params)
+            }
             caps?.containsKey("resume") == true -> rpc.request("session/resume", params)
-            (agentCapabilities["loadSession"] as? JsonPrimitive)?.content == "true" -> {
+            canLoad -> {
                 suppressUpdates = true
                 try { rpc.request("session/load", params) } finally { suppressUpdates = false }
             }
             else -> throw RpcException(-32601, "Agent can't resume sessions")
         }
-        emit(AgentEvent.SessionStarted(id, agentId, resumed = true))
+        if (!started) emit(AgentEvent.SessionStarted(id, agentId, resumed = true))
         (result as? JsonObject)?.let { AcpUpdates.modes(it) }?.let(::emit)
         emitConfigOptions((result as? JsonObject)?.get("configOptions"))
     }
@@ -310,10 +319,11 @@ class AcpSession private constructor(
             agentName: String = agentId,
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
             mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
+            replayHistory: Boolean = false,
         ): AcpSession {
             var started: Process? = null
             try {
-                return launchIn(cmd, cwd, environment, scope, fileOps, resumeId, agentId, agentName, signIn, mcpServers) { started = it }
+                return launchIn(cmd, cwd, environment, scope, fileOps, resumeId, agentId, agentName, signIn, mcpServers, replayHistory) { started = it }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Cancelled just as the session opened: withContext drops the result, so stop the process here.
                 started?.let(Processes::killTree)
@@ -326,6 +336,7 @@ class AcpSession private constructor(
             resumeId: String?, agentId: String, agentName: String,
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)?,
             mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer>,
+            replayHistory: Boolean,
             onStarted: (Process) -> Unit,
         ): AcpSession = withContext(Dispatchers.IO) {
             val process = ProcessBuilder(listOf(cmd.command) + cmd.args)
@@ -333,7 +344,7 @@ class AcpSession private constructor(
                 .also { it.environment().putAll(environment); it.environment().putAll(cmd.env) }
                 .start()
             onStarted(process)
-            val session = AcpSession(process, scope, fileOps, cwd, agentId, agentName, signIn, cmd, mcpServers)
+            val session = AcpSession(process, scope, fileOps, cwd, agentId, agentName, signIn, cmd, mcpServers, replayHistory)
             // Project closed / plugin unloaded: never leave agent processes behind.
             val onScopeEnd = scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion {
                 // Ask everything to stop right here (the IDE may be exiting); only the wait and the force-kill go to
@@ -370,7 +381,9 @@ class AcpSession private constructor(
             fileOps: ClientFileOps? = null, resumeId: String? = null, agentId: String = "test",
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
             mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
-        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId, signIn = signIn, mcpServers = mcpServers).also { it.open(input, output, resumeId) }
+            replayHistory: Boolean = false,
+        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId, signIn = signIn, mcpServers = mcpServers, replayHistory = replayHistory)
+            .also { it.open(input, output, resumeId) }
     }
 
     private suspend fun open(input: java.io.InputStream, output: java.io.OutputStream, resumeId: String?) {
