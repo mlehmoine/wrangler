@@ -4,6 +4,7 @@
 
 ### Added
 
+- Chat: ↑ in the message box recalls your earlier messages in the chat, newest first; ↓ goes back to what you were typing.
 - Tasks in the main checkout offer agents file access through the IDE: reads see unsaved editor changes, writes land in open editors with undo and Local History, never overwrite edits the agent hasn't seen, and stay inside the project. Used by agents that support ACP file access (Claude Code reads and writes files itself).
 - A task's setup script output streams into a card at the top of its chat, and stays there after a restart.
 - **Stalled** status: a working agent that has sent nothing for 10 minutes (configurable, or off) is flagged in the task list.
@@ -23,6 +24,7 @@
 
 ### Fixed
 
+- Chat: your messages no longer blend into the agent's replies: they're marked with an accent bar, a tint and "You".
 - The agent's messages after its turn had ended (from work it left running in the background) no longer stay "streaming" forever.
 - Observed mode: events from hooks running at the same time are no longer lost or mixed; Wrangler's own chat sessions no longer show up as terminal sessions; a terminal session that was closed or killed stops showing as running.
 - Take Over in Chat no longer deletes the chat's copy of a session when the session can't be resumed.

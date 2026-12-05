@@ -28,6 +28,12 @@ class ChatEditorTest : BasePlatformTestCase() {
         chat.accept(AgentEvent.AssistantDelta("m1", "Hi **there**"))
         chat.accept(AgentEvent.TurnEnded("end_turn"))
         assertEquals(2, chat.state.value.items.size)
+
+        // Up in the message box brings the message back.
+        editor.recallOlder()
+        assertEquals("hello", editor.promptText)
+        editor.recallNewer()
+        assertEquals("", editor.promptText)
     }
 
     fun testFocusInTheChatMarksAFinishedTurnRead() {

@@ -794,12 +794,15 @@ indicator. This gets splits, drag-to-new-window, and side-by-side chats for free
 the platform, and keeps the tool window a compact list.
 
 Chat contents:
-- Messages with Markdown rendering and code blocks (copy, open file at line).
+- Messages with Markdown rendering and code blocks (copy, open file at line). Your own
+  messages stand out (accent bar and tint, "You", space above), so each turn starts visibly.
 - Tool calls as collapsible cards: kind, target, status, duration, short result.
   File paths are links that open the file *in the worktree*.
 - Live plan/todo panel pinned at the top.
 - Permission prompts as inline cards with Allow once / Always / Deny.
-- Prompt box: multi-line, history, `@file` mentions resolved against the worktree,
+- Prompt box: multi-line, history (*built:* ↑ on the first line recalls the chat's earlier
+  messages, newest first, ↓ goes back towards what you were typing, as in Claude Code's
+  terminal), `@file` mentions resolved against the worktree,
   interrupt button while working.
 - Header: task name, ticket link, branch, status, task info (§3.7), model, tokens,
   **Open in IDE**, Open terminal.
