@@ -229,6 +229,19 @@ Run a single class or method:
 
 Reports are written to `build/reports/tests/test/index.html`.
 
+### Coverage
+
+IntelliJ's **Run with Coverage** reports 0% for these tests. It measures with JaCoCo, which skips
+classes the platform's class loaders define without a code source, and those include all of
+Wrangler's. Use Kover instead, which measures with IntelliJ's own coverage agent:
+
+```sh
+./gradlew test koverHtmlReport      # build/reports/kover/html/index.html
+./gradlew test koverBinaryReport    # build/reports/kover/report.ic
+```
+
+To see coverage in the editor, open `report.ic` with **Run | Show Coverage Data…**, then **+**.
+
 ### Live agent test
 
 `LiveAgentTest` talks to the real agent, using your Claude login and a few tokens. It needs `npx`.

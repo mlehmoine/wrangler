@@ -11,7 +11,6 @@ data class WorktreeInfo(
     val locked: Boolean = false,
     val lockedReason: String? = null,
     val prunable: Boolean = false,
-    val prunableReason: String? = null,
 )
 
 object WorktreeListParser {
@@ -36,7 +35,7 @@ object WorktreeListParser {
                 "bare" -> c.copy(bare = true)
                 "detached" -> c.copy(detached = true)
                 "locked" -> c.copy(locked = true, lockedReason = value)
-                "prunable" -> c.copy(prunable = true, prunableReason = value)
+                "prunable" -> c.copy(prunable = true)
                 else -> c
             }
         }

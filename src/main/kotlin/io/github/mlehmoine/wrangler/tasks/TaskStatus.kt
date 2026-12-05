@@ -17,6 +17,7 @@ data class TaskGitInfo(
 enum class TaskStatus(val label: String) {
     NEEDS_YOU("Needs you"),
     SETUP_FAILED("Setup failed"),
+    STALLED("Stalled"),
     DONE_UNREAD("Done, unread"),
     WORKING("Working"),
     SETTING_UP("Setting up"),
@@ -33,6 +34,7 @@ enum class TaskStatus(val label: String) {
                 s is SessionState.AwaitingPermission -> NEEDS_YOU
                 s is SessionState.Ended && s.reason == EndReason.FAILED -> NEEDS_YOU
                 task.setup == SetupState.FAILED -> SETUP_FAILED
+                s is SessionState.Working && agent.stalled -> STALLED
                 s is SessionState.Idle && (agent.lastTurnEndedAt ?: 0) > task.lastRead -> DONE_UNREAD
                 s != null && s.busy -> WORKING
                 task.setup == SetupState.RUNNING -> SETTING_UP

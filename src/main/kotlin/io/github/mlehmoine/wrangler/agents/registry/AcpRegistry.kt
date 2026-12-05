@@ -8,7 +8,6 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.util.io.HttpRequests
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,10 +35,7 @@ class AcpRegistry {
         val text = HttpRequests.request(URL).productNameAsUserAgent().connectTimeout(10_000).readTimeout(30_000).readString()
         val agents = RegistryParser.parse(text)
         if (agents.isEmpty()) error("The ACP Registry returned no agents")
-        Files.createDirectories(cacheFile.parent)
-        val tmp = Files.createTempFile(cacheFile.parent, "acp-registry", ".json")
-        Files.writeString(tmp, text)
-        Files.move(tmp, cacheFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        io.github.mlehmoine.wrangler.util.TextFiles.writeAtomically(cacheFile, text)
         cached = null
         return read()
     }

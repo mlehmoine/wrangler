@@ -1,13 +1,13 @@
 package io.github.mlehmoine.wrangler.ui
 
-import com.intellij.openapi.util.text.StringUtil.escapeXmlEntities
+import com.intellij.openapi.util.text.StringUtil
 import io.github.mlehmoine.wrangler.tasks.WranglerModel
 import io.github.mlehmoine.wrangler.tasks.TaskRecord
 
 /** Tooltip: branch, base, ticket, git summary, warnings, task info from setup (DESIGN §6.1). */
 object TaskTooltip {
     fun html(t: TaskRecord, model: WranglerModel): String = buildString {
-        fun e(s: String) = escapeXmlEntities(s)
+        fun e(s: String) = Html.escape(s)
         append("<html><b>").append(e(t.name)).append("</b>")
         append("<br>Branch: ").append(e(t.branch.ifEmpty { "(detached)" }))
         if (!t.mainCheckout) append(" ← ").append(e(t.baseBranch))
@@ -25,4 +25,12 @@ object TaskTooltip {
         if (!t.mainCheckout) append("<br><span style='color:gray'>").append(e(t.worktreePath)).append("</span>")
         append("</html>")
     }
+}
+
+/** Swing renders any label or tooltip text that starts with `<html>` as HTML: text from agents and git goes through here. */
+object Html {
+    fun escape(s: String): String = StringUtil.escapeXmlEntities(s)
+
+    /** [s] shown as plain text, whatever it contains. */
+    fun plain(s: String): String = "<html>" + escape(s).replace("\n", "<br>") + "</html>"
 }

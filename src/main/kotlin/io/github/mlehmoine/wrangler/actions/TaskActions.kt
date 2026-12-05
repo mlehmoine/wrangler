@@ -22,7 +22,10 @@ import io.github.mlehmoine.wrangler.ui.RemoveTaskFlow
 import io.github.mlehmoine.wrangler.ui.TaskFilter
 import io.github.mlehmoine.wrangler.ui.chat.ChatFiles
 import io.github.mlehmoine.wrangler.agents.SessionManager
+import com.intellij.openapi.application.EDT
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.nio.file.Files
 
 /** Base for actions on the selected task(s). */
@@ -36,19 +39,15 @@ abstract class TaskAction : DumbAwareAction() {
     }
 }
 
-class NewTaskAction : DumbAwareAction() {
+open class NewTaskAction : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun actionPerformed(e: AnActionEvent) {
         NewTaskDialog.show(e.project ?: return, e.getData(WranglerDataKeys.FOLDER)?.id)
     }
 }
 
-class NewTaskInFolderAction : DumbAwareAction() {
-    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+class NewTaskInFolderAction : NewTaskAction() {
     override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = e.getData(WranglerDataKeys.FOLDER) != null }
-    override fun actionPerformed(e: AnActionEvent) {
-        NewTaskDialog.show(e.project ?: return, e.getData(WranglerDataKeys.FOLDER)?.id)
-    }
 }
 
 class OpenChatAction : TaskAction() {
@@ -144,13 +143,12 @@ class ArchiveTaskAction : TaskAction() {
         val sessions = SessionManager.getInstance(e.project!!)
         val unarchive = tasks(e).all { it.archived }
         if (unarchive) {
-            val holder = service.model.value.mainCheckoutHolder
             for (t in tasks(e)) {
-                if (t.mainCheckout && holder != null && holder.id != t.id) {
-                    Messages.showWarningDialog(e.project, "“${holder.name}” is using the main checkout.", "Unarchive")
-                    continue
+                // Re-checked by the service for each task: two archived main-checkout tasks can't both come back.
+                try { service.setArchived(t.id, false) } catch (ex: IllegalStateException) {
+                    val holder = service.model.value.mainCheckoutHolder
+                    Messages.showWarningDialog(e.project, "“${holder?.name}” is using the main checkout, so “${t.name}” stays archived.", "Unarchive")
                 }
-                service.setArchived(t.id, false)
             }
         } else {
             // Archive stops agents, but never while one is Working (DESIGN §3.6, §3.8).
@@ -188,10 +186,130 @@ class AdoptWorktreeAction : DumbAwareAction() {
             else -> return
         }
         service.scope.launch {
-            val task = service.adopt(wt)
+            val task = try {
+                service.adopt(wt)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: e.toString(), "Couldn't Adopt Worktree") }
+                return@launch
+            }
             if (runSetup) SetupService.getInstance(project).runSetup(task, explicit = true)
         }
     }
+}
+
+/**
+ * Observed mode (DESIGN §4.2.2): agents you start in the task's worktree show in the task list. Claude Code reports
+ * through hooks in the worktree's `.claude/settings.local.json`; other agents are found by their process.
+ */
+class WatchTerminalAgentAction : ToggleAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    private fun task(e: AnActionEvent) = e.getData(WranglerDataKeys.TASKS)?.singleOrNull()
+    override fun update(e: AnActionEvent) {
+        super.update(e)
+        val project = e.project
+        val task = task(e)
+        e.presentation.isEnabledAndVisible = project != null && task != null && !task.mainCheckout && !task.archived
+    }
+    override fun isSelected(e: AnActionEvent) = task(e)?.observed == true
+    override fun setSelected(e: AnActionEvent, state: Boolean) {
+        val project = e.project ?: return
+        val task = task(e) ?: return
+        val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
+        ctx.scope.launch {
+            val result = runCatching { if (state) ctx.observed.enable(task) else ctx.observed.disable(task) }
+            withContext(Dispatchers.EDT) {
+                val error = result.exceptionOrNull()
+                when {
+                    error != null -> Messages.showErrorDialog(project, "Couldn't change the hooks in ${io.github.mlehmoine.wrangler.agents.ClaudeHooks.SETTINGS}: ${error.message}", "Watch Agents in Terminal")
+                    state -> com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
+                        .createNotification("Watching “${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task.name)}”",
+                            "Claude Code started in this task's worktree now shows its status in the task list and its conversation " +
+                                "in the chat (already running? restart it to pick up the hooks). Other agents, such as Gemini CLI or " +
+                                "Codex, show as running.", com.intellij.notification.NotificationType.INFORMATION)
+                        .notify(project)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Continue in Terminal (DESIGN §4.2.3): stops the chat's Claude Code and opens a terminal tab in the task's worktree
+ * running `claude --resume <session>`. The terminal is watched (observed mode), so the task list keeps up.
+ */
+class ContinueInTerminalAction : TaskAction() {
+    override fun enabled(e: AnActionEvent): Boolean {
+        val t = single(e) ?: return false
+        return !t.archived && t.sessionIds.isNotEmpty() && (t.agentId == null || t.agentId == io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter.ID)
+    }
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val task = single(e) ?: return
+        val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
+        ctx.scope.launch {
+            suspend fun fail(text: String) = withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, text, "Continue in Terminal") }
+            val claude = io.github.mlehmoine.wrangler.agents.CommandAgent.resolve("claude")
+                ?: return@launch fail("Claude Code's command, claude, isn't on your shell PATH. Install Claude Code, then try again.")
+            // The id comes from the agent and goes on a command line: only what a session id looks like.
+            val id = task.sessionIds.last().takeIf { SESSION_ID.matches(it) } ?: return@launch fail("This chat's session id can't be resumed in a terminal.")
+            if (io.github.mlehmoine.wrangler.agents.ClaudeSessions.transcript(id) == null)
+                return@launch fail("Claude Code has no saved transcript for this chat's session, so claude --resume can't continue it. " +
+                    "(This happens after a plan is accepted with a fresh context.)")
+            if (ctx.sessions.status(task.id).busy) {
+                val stop = withContext(Dispatchers.EDT) {
+                    Messages.showYesNoDialog(project, "The agent is working in “${task.name}”. Stop it and continue in the terminal?",
+                        "Continue in Terminal", "Stop and Continue", "Cancel", Messages.getQuestionIcon()) == Messages.YES
+                }
+                if (!stop) return@launch
+            }
+            ctx.sessions.handOffToTerminal(task.id) ?: return@launch fail("This chat has no Claude Code session to continue.")
+            if (!task.mainCheckout && !task.observed) runCatching { ctx.observed.enable(task) }
+            withContext(Dispatchers.EDT) {
+                val exe = claude.toString()
+                val line = if (com.intellij.openapi.util.SystemInfo.isWindows) "& '${exe.replace("'", "''")}' --resume $id"
+                    else "'${exe.replace("'", "'\\''")}' --resume $id"
+                @Suppress("DEPRECATION")
+                org.jetbrains.plugins.terminal.TerminalToolWindowManager.getInstance(project)
+                    .createShellWidget(task.worktreePath, "Claude: ${task.name}", true, true)
+                    .sendCommandToExecute(line)
+            }
+        }
+    }
+}
+
+/**
+ * Take Over in Chat (DESIGN §4.2.3): once Claude Code started in the task's terminal has exited, resumes its session in
+ * the task's chat, history included.
+ */
+class TakeOverInChatAction : TaskAction() {
+    override fun enabled(e: AnActionEvent): Boolean = single(e)?.let { it.observed && !it.archived } == true
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val task = single(e) ?: return
+        val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
+        val id = ctx.observed.endedSessionId(task.id)
+        if (id == null) {
+            Messages.showInfoMessage(project,
+                if (ctx.observed.isLive(task.id)) "${ctx.observed.liveAgent(task.id)} is still running in the terminal. Exit it there first (/exit), then take over."
+                else "No Claude Code session has run in this task's terminal since Wrangler started watching it.",
+                "Take Over in Chat")
+            return
+        }
+        ctx.sessions.takeOver(task.id, id)
+        ChatFiles.getInstance(project).open(task)
+    }
+}
+
+/** DESIGN §3.6 rule 6: remove the tasks that are clean, stopped and merged, after confirming the list. */
+class CleanupMergedAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun update(e: AnActionEvent) {
+        val project = e.project
+        e.presentation.isEnabledAndVisible = project != null && !inWorktreeWindow(e) && TaskService.getInstance(project).repoRoot() != null
+    }
+    override fun actionPerformed(e: AnActionEvent) { io.github.mlehmoine.wrangler.ui.CleanupFlow(e.project ?: return).start() }
 }
 
 class RefreshAction : DumbAwareAction() {
@@ -203,6 +321,9 @@ class RefreshAction : DumbAwareAction() {
 }
 
 /** A window opened on a worktree lists only that worktree's task, so folders and filters don't apply there. */
+private val SESSION_ID = Regex("[A-Za-z0-9_-]{1,128}")
+
+
 private fun inWorktreeWindow(e: AnActionEvent) = e.project?.let { io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(it).scopedWorktree } != null
 
 class FilterGroup : DefaultActionGroup() {
@@ -257,14 +378,12 @@ class DeleteFolderAction : FolderAction() {
     }
 }
 
-class MoveFolderUpAction : FolderAction() {
+abstract class MoveFolderAction(private val delta: Int) : FolderAction() {
     override fun actionPerformed(e: AnActionEvent) {
-        TaskService.getInstance(e.project!!).moveFolder(e.getData(WranglerDataKeys.FOLDER)?.id ?: return, -1)
+        TaskService.getInstance(e.project!!).moveFolder(e.getData(WranglerDataKeys.FOLDER)?.id ?: return, delta)
     }
 }
 
-class MoveFolderDownAction : FolderAction() {
-    override fun actionPerformed(e: AnActionEvent) {
-        TaskService.getInstance(e.project!!).moveFolder(e.getData(WranglerDataKeys.FOLDER)?.id ?: return, +1)
-    }
-}
+class MoveFolderUpAction : MoveFolderAction(-1)
+
+class MoveFolderDownAction : MoveFolderAction(+1)

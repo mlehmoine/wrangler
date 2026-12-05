@@ -3,8 +3,8 @@
 An IntelliJ Platform plugin for running coding agents in parallel, one per git worktree,
 with first-class worktree/branch lifecycle, live status, and a native chat view.
 
-> Status: **all v1 design questions decided** (see §10). Remaining unknowns are
-> called out as *to verify* and are covered by the spikes in §4.2.4 and §6.3.
+> Status: **all v1 design questions decided** (see §10). The §4.2.4 ACP spike is done;
+> remaining unknowns are listed under *Still to verify* in §10.
 
 ---
 
@@ -103,7 +103,8 @@ The preview lines update live as you type and are editable in place.
   yields ID `ENG-123` and title from the URL slug, with **no API call and no token needed**.
   Optionally, with a Linear API key configured (entered by you in settings), Wrangler fetches
   the exact title instead. GitHub issues and Jira are easy later additions.
-  *To verify: Linear's current URL format.*
+  *Verified:* Linear's issue URLs have this form. The slug is the title lowercased without
+  punctuation and cut to about 60 characters, so a long title comes back shortened.
 
 When a ticket is detected, its URL is stored on the task (link in the chat header and
 tool window tooltip) and, by default (per-project setting to turn off), included in the agent's first
@@ -270,7 +271,13 @@ Hard rules, not settings:
 5. **Order:** uncommitted-work check → project teardown script (§3.7) → `git worktree
    remove` (without `--force`, unless discarding) → optional `git branch -d`. A failure at any step stops
    the rest. If `git worktree remove` itself refuses (e.g. teardown left new untracked
-   files), Wrangler shows git's message and the file list rather than forcing.
+   files), Wrangler shows git's message and the file list rather than forcing. The one
+   exception: git refuses every worktree with submodules, so a clean one is removed with
+   `--force`, but only when no submodule has changes, stashes or commits no remote has
+   (`--force` deletes the submodules' repositories too). Submodule changes count as
+   uncommitted work whatever `submodule.*.ignore` says.
+   While a removal runs, the task's chat starts no agent and sends nothing; once removed,
+   its agent is stopped and its session logs, setup logs and hooks inbox are deleted.
 6. **No auto-delete by age.** Bulk cleanup ("remove merged tasks") only ever selects
    tasks that are clean, not running, and whose branch is merged — and shows the list
    for confirmation.
@@ -408,7 +415,8 @@ these files are live in your IDE, possibly with unsaved changes.
   reads and writes **through IntelliJ documents** (§4.2.1), so edits land in open editors,
   appear in local history and undo, and never silently overwrite an unsaved buffer.
 - Otherwise Wrangler refreshes the files the agent reports touching right after each tool
-  call; IntelliJ's normal "file changed on disk" handling applies.
+  call; IntelliJ's normal "file changed on disk" handling applies. This is what happens with
+  Claude Code: its ACP connector never uses client file operations, even when offered.
 - Local History gets a labeled checkpoint ("Wrangler: before ENG-123 turn 4") at the start of
   every agent turn, so any turn can be rolled back with standard IntelliJ tools.
 
@@ -535,8 +543,12 @@ started after the change.
 - Wrangler never auto-approves on its own initiative. A request outstanding while the IDE is
   closed is simply re-shown (or the session is cancelled) on reopen.
 
-**MCP passthrough.** `session/new` accepts `mcpServers`; Wrangler passes the project's configured
-servers through (setting), so agents in tasks get the same tools as in the main checkout.
+**MCP passthrough.** `session/new` accepts `mcpServers`; Wrangler passes the servers in the
+repository's `.mcp.json` (setting, on by default), so every agent gets the project's tools. Agents
+that read `.mcp.json` themselves (Claude Code) get none, to avoid duplicates. Its stdio servers
+are commands from the repository, so they get the same checks as setup scripts (§3.7): a trusted
+project, and approval of the file's current content. http/sse servers go only to agents whose
+`mcpCapabilities` support them.
 
 **Failure handling.** Process exit without `SessionEnded` → `Failed` with last stderr lines.
 Malformed messages are logged and skipped, not fatal. Version/capability mismatch at
@@ -548,23 +560,50 @@ For when you run e.g. `claude` yourself in a task's terminal.
 - **Claude Code:** Wrangler can write lifecycle hooks (`SessionStart`, `UserPromptSubmit`,
   `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SessionEnd`) into the worktree's
   `.claude/settings.local.json` (opt-in, and only in worktrees Wrangler manages). Each hook
-  runs a tiny command that appends a JSON line to a per-task inbox file under Wrangler's
+  runs a tiny command that writes the event to a per-task inbox directory under Wrangler's
   cache dir, outside the worktree so it never shows up in git status. Wrangler watches the
-  file. **File, not a localhost socket (decided):** no port to manage, nothing listening
+  directory. **Files, not a localhost socket (decided):** no port to manage, nothing listening
   on the network, and events written while the IDE is closed are picked up on reopen.
   That yields Working / Needs you / Idle reliably.
+- *Built:* the **Watch Agents in Terminal** task action adds and removes these hooks, and
+  `.claude/settings.local.json` is added to the repository's `info/exclude` when git doesn't
+  already ignore it, so it never blocks Remove. The settings file is replaced atomically, and
+  never written through a link that leads outside the worktree.
+  - One file per event, written to a `mktemp` file and renamed to `.json`: hooks that run at
+    the same time (parallel tool calls) can't mix their output, and Wrangler never reads half
+    an event. Its modification time is the event's time; Wrangler deletes each file once read.
+  - Claude Code that Wrangler runs in a chat reads the same settings, so its agents run with
+    `WRANGLER_CHAT=1` and the hook does nothing there. The hook always reads all of its input,
+    even when it does nothing: Claude Code's write to the hook would fail otherwise.
+  - The settings file is rewritten only when Wrangler's hooks in it aren't current.
+  - A session that ends without `SessionEnd` (terminal closed, process killed) is noticed
+    by process detection: no Claude Code process in the worktree on two checks in a row. A
+    check that couldn't run (`lsof` failed or hung) doesn't count.
+  - Todo progress comes from `TodoWrite` in `PreToolUse`. A chat Wrangler runs for the task
+    takes precedence over the terminal's status.
 - **Transcript tailing:** read the agent's own JSONL transcript for the worktree to show a
-  read-only conversation and todo progress. Treated as best-effort: format is not a
-  public contract, so parsing failures degrade to status-only, never crash.
+  read-only conversation and todo progress. *Built:* the transcript named by the hooks is
+  followed from its last 1 MB and shown read-only below the chat's own conversation; the
+  last reply goes to the task list. Treated as best-effort: format is not a public contract,
+  so parsing failures degrade to status-only, never crash.
 - Other agents: status via their hook systems where they exist; otherwise "running /
-  exited" from process detection only.
+  exited" from process detection only. *Built:* process detection only (Gemini CLI, Codex,
+  OpenCode, Cursor Agent, Aider, Goose, Amp, Qwen Code, Copilot CLI and others), by your
+  processes whose working directory is in the worktree; not on Windows.
+- Starting a chat's agent while one runs in the terminal asks first: two agents would
+  change the same files at once.
 
 ### 4.2.3 Moving between modes
 Claude Code's ACP bridge and its CLI share session storage, so a managed session can be
 continued in a terminal (`claude --resume <id>`) and vice versa. Wrangler offers
 **"Continue in terminal"** (stops the ACP process, opens a terminal tab with resume) and
 **"Take over in chat"** (after the terminal session ends, resume it over ACP).
-*To verify in a spike:* that the ACP bridge's session ids are the CLI's session ids.
+*Verified* (claude-agent-acp 0.107.0): a new ACP session's id is passed to the SDK as the
+session id, so its transcript is `~/.claude/projects/<project>/<id>.jsonl` and
+`claude --resume <id>` continues it. The exception is the adapter's "clear context" restart
+after a plan, which uses a fresh internal id; Continue in Terminal checks the transcript
+exists. *Built:* both actions. Take over replays the session's history into the chat
+(`session/load` with updates shown), replacing any earlier copy of it in the chat's log.
 
 ### 4.2.4 Spike before M2
 A 1–2 day throwaway spike to de-risk the choice:
@@ -575,6 +614,16 @@ A 1–2 day throwaway spike to de-risk the choice:
 3. Confirm session-id sharing for §4.2.3.
 4. Confirm ACP and Compose/Jewel work as expected on the 2026.2 baseline (§8).
 Exit criteria: Claude Code produces enough events for the §5.1 state machine.
+
+*Findings (claude-agent-acp 0.107.0, from its source):*
+- Session ids: a new session's id is the Claude Code session id, so `claude --resume <id>`
+  works on it (§4.2.3). The one exception is the plan-mode "clear context" restart, which
+  starts a fresh id.
+- Plans: Claude Code's todo list (its TodoWrite tool) becomes a `plan` update with
+  `{content, status, priority}` entries, mapped to `PlanUpdated`. There's a plan only when
+  Claude writes a todo list, so many turns have none. Wrangler doesn't advertise the `plan`
+  client capability, so it gets this plain form; a subagent's todo list then replaces the
+  main one. Covered by tests (`AgentsTest`, `AgentRegistryTest`).
 
 ### 4.3 Normalized event model
 Everything the UI shows is derived from one event stream per session:
@@ -620,7 +669,8 @@ sorted by recency, §6.1).
 | 🔧 | **Setting up** / **Setup failed** | §3.7 |
 | ▫ | **No agent** / **Archived** | |
 
-(Final icons will be IntelliJ-style SVGs, theme-aware; emoji are just for this doc.)
+(The icons are Wrangler's own theme-aware SVGs, `icons/status/`; Working and Setting up use the
+platform's animated spinner. Emoji are just for this doc.)
 
 **"Updated"** for sorting = the last meaningful event on the task: an agent message or
 tool call, a status change, your prompt, or a new commit on its branch. Git polling with
@@ -756,8 +806,18 @@ event log (§4.3) ──reduce──▶ List<ChatItem> (StateFlow) ──▶ Laz
 **Consequences:**
 - Platform baseline is **2026.2+** (§8), comfortably above what Compose/Jewel and ACP need.
 - Gradle: IntelliJ Platform Gradle Plugin 2.x with the platform's bundled Compose/Jewel
-  modules (not a separately shipped Compose runtime). Exact Gradle/`plugin.xml` setup to
-  be pinned down when the project is converted.
+  modules (not a separately shipped Compose runtime). The setup:
+  - `build.gradle`: `composeUI()`, plus a `bundledModule` for each platform module used
+    directly (`intellij.platform.jewel.markdown.core`, `.ideLafBridgeStyling`, the
+    `extensions.gfmTables`/`gfmStrikethrough`/`autolink` Markdown extensions, and the VCS
+    modules).
+  - `plugin.xml`: `<depends>com.intellij.modules.compose</depends>`, and the same modules
+    as `<module name="…"/>` entries under `<dependencies>`.
+  - The two lists must match. Tests can't catch a missing `<module>` (their classpath is
+    flat); the IDE fails at runtime with `NoClassDefFoundError`. `PackagingTest` checks it.
+    The one exception is `intellij.json.backend` (the `.wrangler.json` schema), reached
+    through the optional `com.intellij.modules.json` dependency in `wrangler-json.xml`
+    (checked in `runIde` on 2026.2: the schema, completion and validation all work).
 - Jewel APIs can change between platform versions; keep all Compose code under `ui/chat`
   so the rest of the plugin doesn't depend on it.
 
@@ -856,9 +916,9 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 2. **M2 — Managed Claude Code chat.** ACP client, event stream, state machine, chat
    editor tab with messages/tool calls/permissions, resume after restart; main-checkout tasks (§3.8) with document-routed edits.
 3. **M3 — Progress and attention.** Plan/todo tracking, unread state, stalled detection,
-   notifications, status bar widget.
+   notifications, status bar widget. *Done.*
 4. **M4 — Breadth.** Observed mode for hand-launched agents, more agents, more ticket
-   resolvers (GitHub, Jira), bulk cleanup.
+   resolvers (GitHub, Jira), bulk cleanup. *Done*, with moving between modes (§4.2.3).
 
 ---
 
@@ -870,7 +930,7 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 | 1a | Worktree customization | Project-owned setup/teardown scripts named in `.wrangler.json`; Wrangler only calls them with task context. Uncommitted-work check stays in Wrangler. | 3.7 |
 | 2 | Agents | Claude Code only in v1; plug-in point for others later | 4.2.1 |
 | 3 | Agent protocol | ACP for chats Wrangler runs; hooks + transcripts for agents you start in a terminal | 4.2 |
-| 3a | Hook event delivery | Per-task inbox file, not a localhost socket | 4.2.2 |
+| 3a | Hook event delivery | Per-task inbox directory (a file per event), not a localhost socket | 4.2.2 |
 | 4 | Where chats live | Editor tabs in the primary project | 6.2 |
 | 5 | Worktree location | `{repoParent}/{repoName}.wrangler/{slug}`, home-dir fallback; paths never move | 3.2 |
 | 5a | Worktrees as content roots | Never; Open in IDE opens a new window | 6.4 |
@@ -883,8 +943,4 @@ M1 is everything Air gets wrong (§1.1), before any agent work.
 | 12 | Tasks in the main checkout | Allowed, one per repository at a time; current branch by default; no setup/teardown; finishing never touches files | 3.8 |
 
 ### Still to verify (spikes, not decisions)
-- Whether Claude Code's ACP connector uses client file operations when offered (§3.8, §4.2.1).
-- Linear issue URL format (§3.1).
-- Claude Code's ACP connector shares session IDs with the CLI (§4.2.3).
-- Claude Code's ACP connector emits plan/todo updates (§4.2.4).
-- Exact Gradle and `plugin.xml` setup for bundled Compose/Jewel on 2026.2 (§6.3).
+- Transcript performance with ~2,000 items and live streaming (§6.3 spike).

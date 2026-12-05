@@ -9,6 +9,10 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose' version '2.4.21'
     id 'org.jetbrains.intellij.platform' version '2.20.1'
     id 'org.jetbrains.changelog' version '2.5.0'
+    // Coverage: IntelliJ's own "Run with Coverage" on these tests reports 0% (its JaCoCo agent skips classes the
+    // platform's class loaders define without a code source). Kover uses the IntelliJ agent, which doesn't.
+    // ./gradlew koverHtmlReport, or koverBinaryReport and open build/reports/kover/report.ic in the IDE (see README).
+    id 'org.jetbrains.kotlinx.kover' version '0.9.11'
 }
 
 group = 'io.github.mlehmoine.wrangler'
@@ -97,6 +101,15 @@ intellijPlatform {
         token = providers.environmentVariable('PUBLISH_TOKEN')
         // A pre-release version such as 0.2.0-beta.1 goes to the "beta" channel; plain versions to the default one.
         channels = [pluginVersion.contains('-') ? pluginVersion.split('-')[1].split('\\.')[0] : 'default']
+    }
+}
+
+kover {
+    reports {
+        total {
+            // IntelliJ's coverage format: the IDE opens it by its extension.
+            binary { file = layout.buildDirectory.file('reports/kover/report.ic') }
+        }
     }
 }
 

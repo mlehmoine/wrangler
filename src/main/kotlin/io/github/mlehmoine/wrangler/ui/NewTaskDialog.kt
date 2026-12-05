@@ -24,7 +24,6 @@ import io.github.mlehmoine.wrangler.git.BranchCheck
 import io.github.mlehmoine.wrangler.git.BranchTemplate
 import io.github.mlehmoine.wrangler.git.WorktreeInfo
 import io.github.mlehmoine.wrangler.git.WorktreePaths
-import io.github.mlehmoine.wrangler.setup.WranglerConfig
 import io.github.mlehmoine.wrangler.setup.SetupService
 import io.github.mlehmoine.wrangler.agents.SessionManager
 import io.github.mlehmoine.wrangler.ui.chat.ChatFiles
@@ -47,8 +46,6 @@ import javax.swing.event.DocumentEvent
 
 /** Everything the dialog needs, loaded off the EDT before it opens so live checks are instant. */
 internal class NewTaskContext(
-    val repo: Path,
-    val config: WranglerConfig,
     val template: String,
     val userName: String?,
     val defaultBase: String,
@@ -80,7 +77,7 @@ class NewTaskDialog internal constructor(
     initialFolderId: String?,
 ) : DialogWrapper(project) {
 
-    internal val taskField = JBTextField().apply { emptyText.text = "Task name, or a Linear issue URL" }
+    internal val taskField = JBTextField().apply { emptyText.text = "Task name, or an issue URL (Linear, GitHub, Jira) and optional title" }
     private val nameField = JBTextField()
     internal val branchField = JBTextField()
     internal val worktreeField = JBTextField()
@@ -259,7 +256,7 @@ class NewTaskDialog internal constructor(
                 "git can't create this: branch “${check.existing}” exists, and a name can't be both a branch and a folder."
         }
         if (ctx.userName == null && ctx.template.contains("{user}") && branchNote.text.isEmpty())
-            branchNote.text = "No git user.name set, so {user} was left out. Set it, or set an override in settings."
+            branchNote.text = "No git user.name set, so {user} was left out. Set it with git config user.name."
     }
 
     private fun suffixed() = BranchCheck.suffixed(branchField.text.trim(), ctx.localBranches, ctx.remoteBranches)
@@ -300,12 +297,18 @@ class NewTaskDialog internal constructor(
             is BranchCheck.Invalid -> return ValidationInfo(check.reason, branchField)
             is BranchCheck.PrefixCollision -> return ValidationInfo("Branch “${check.existing}” blocks this name", branchField)
             is BranchCheck.ExistsLocally, is BranchCheck.ExistsOnRemote ->
-                if (!useExisting.isSelected) return ValidationInfo("Branch already exists: tick “Use existing branch” or rename it", branchField)
+                if (isMain()) return ValidationInfo("Branch already exists: choose another name", branchField)
+                else if (!useExisting.isSelected) return ValidationInfo("Branch already exists: tick “Use existing branch” or rename it", branchField)
             else -> {}
         }
-        if (!isMain() && worktreeField.text.isBlank()) return ValidationInfo("Choose a worktree directory", worktreeField)
-        if (!isMain() && java.nio.file.Files.exists(Path.of(worktreeField.text.trim())))
-            return ValidationInfo("That directory already exists", worktreeField)
+        if (!isMain()) {
+            if (!io.github.mlehmoine.wrangler.git.WorktreeOps.isSafeRef(baseField.text.trim().ifEmpty { ctx.defaultBase }))
+                return ValidationInfo("Choose a base branch", baseField)
+            if (worktreeField.text.isBlank()) return ValidationInfo("Choose a worktree directory", worktreeField)
+            val dir = runCatching { Path.of(worktreeField.text.trim()) }.getOrNull()
+            if (dir == null || !dir.isAbsolute || dir.parent == null) return ValidationInfo("Enter the worktree directory's full path", worktreeField)
+            if (java.nio.file.Files.exists(dir)) return ValidationInfo("That directory already exists", worktreeField)
+        }
         return null
     }
 
@@ -350,8 +353,6 @@ class NewTaskDialog internal constructor(
                 val (root, fallback) = WorktreePaths.chooseRoot(repo)
                 val model = service.model.value
                 NewTaskContext(
-                    repo = repo,
-                    config = config,
                     template = service.branchTemplate(config),
                     userName = service.userName(repo),
                     defaultBase = service.defaultBaseBranch(repo, config),
@@ -379,6 +380,7 @@ class NewTaskDialog internal constructor(
             val dialog = NewTaskDialog(project, ctx, folderId ?: service.settings().lastFolderId)
             if (!dialog.showAndGet()) return
             val req = dialog.request()
+            val runSetupForExisting = dialog.runSetupForExisting.isSelected   // read on the EDT, before the dialog is gone
             service.scope.launch {
                 val task = try {
                     withBackgroundProgress(project, "Creating task “${req.naming.name}”") { service.createTask(req) }
@@ -398,7 +400,7 @@ class NewTaskDialog internal constructor(
                 withContext(Dispatchers.EDT) { ChatFiles.getInstance(project).open(task) }
                 val adopted = req.existingWorktree != null
                 // Adopted worktrees were set up outside Wrangler; only run setup when asked (DESIGN §3.7).
-                val setupOk = if (adopted && !dialog.runSetupForExisting.isSelected) true
+                val setupOk = if (adopted && !runSetupForExisting) true
                     else SetupService.getInstance(project).runSetup(task, explicit = adopted)
                 val sessions = SessionManager.getInstance(project)
                 if (setupOk) sessions.start(task.id)

@@ -10,6 +10,8 @@ interface AgentAdapter {
     val id: String
     val displayName: String
     fun availability(): Availability
+    /** Reads the repository's `.mcp.json` itself (Claude Code), so Wrangler doesn't pass those servers again. */
+    val readsMcpJson: Boolean get() = false
     /** Starts a new session with cwd = [spec].workingDir. */
     suspend fun start(spec: SessionSpec, scope: CoroutineScope): AgentSession
     /** Reattaches to an earlier session (e.g. after an IDE restart). */
@@ -33,6 +35,10 @@ data class SessionSpec(
     val progress: (String) -> Unit = {},
     /** Asked when the agent says the user must sign in first; null = report the error. */
     val signIn: (suspend (SignInRequest) -> AuthMethod?)? = null,
+    /** Offered to the agent in `session/new` (DESIGN §4.2.1 MCP passthrough). */
+    val mcpServers: List<McpServer> = emptyList(),
+    /** On resume, show the session's history as the agent replays it (a session taken over from the terminal). */
+    val replayHistory: Boolean = false,
 )
 
 /** A way to sign in that an agent offers (ACP `authMethods`). */
@@ -49,8 +55,11 @@ data class AuthMethod(
     val vars: List<String> = emptyList(),
 )
 
-/** The agent needs a sign-in: its methods, and the command that started it (for `terminal` sign-in). */
-data class SignInRequest(val agentName: String, val methods: List<AuthMethod>, val command: List<String>, val env: Map<String, String>)
+/**
+ * The agent needs a sign-in: its methods, and how it was launched ([command], [env]), for a `terminal` sign-in to run
+ * with the method's extra arguments.
+ */
+data class SignInRequest(val agentName: String, val methods: List<AuthMethod>, val command: List<String>, val env: Map<String, String> = emptyMap())
 
 /** The user chose not to sign in, or must finish elsewhere (a terminal, an environment variable) and try again. */
 class SignInNeeded(message: String) : Exception(message)
@@ -63,6 +72,8 @@ interface ClientFileOps {
 
 interface AgentSession {
     val sessionId: String
+    /** The agent's process, when it has one: what it starts doesn't count as an agent in the terminal. */
+    val pid: Long? get() = null
     val events: Flow<AgentEvent>
     suspend fun sendPrompt(text: String)
     suspend fun answerPermission(requestId: String, optionId: String?)

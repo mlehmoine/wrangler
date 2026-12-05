@@ -3,14 +3,9 @@ package io.github.mlehmoine.wrangler.git
 /** One path from `git status --porcelain=v1 -z`. */
 data class StatusEntry(val index: Char, val worktree: Char, val path: String) {
     val untracked get() = index == '?' && worktree == '?'
-    val staged get() = !untracked && index != ' '
-    val unstaged get() = !untracked && worktree != ' '
 }
 
 data class WorkingTreeStatus(val entries: List<StatusEntry>) {
-    val staged get() = entries.count { it.staged }
-    val unstaged get() = entries.count { it.unstaged }
-    val untracked get() = entries.count { it.untracked }
     /** Modified, staged, or untracked (non-ignored) files — the uncommitted-work check of DESIGN §3.6. */
     val hasUncommittedWork get() = entries.isNotEmpty()
 }
@@ -27,8 +22,8 @@ object GitStatusParser {
             val x = f[0]; val y = f[1]
             val path = f.substring(3)
             if (!(x == '!' && y == '!')) entries += StatusEntry(x, y, path)
-            // Renames/copies carry the original path in the next field.
-            i += if (x == 'R' || x == 'C') 2 else 1
+            // Renames/copies, staged or in the worktree, carry the original path in the next field.
+            i += if (x in "RC" || y in "RC") 2 else 1
         }
         return WorkingTreeStatus(entries)
     }

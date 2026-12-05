@@ -70,11 +70,15 @@ class BranchPickerField(private val choices: List<String>, initial: String) : Ex
         })
     }
 
-    /** Lists the choices containing [query], case-insensitive; all of them when it's blank. */
+    /**
+     * Lists the choices containing [query], case-insensitive; all of them when it's blank. Selects an exact match, else
+     * the first that starts with it, so Enter after typing a whole branch name keeps that branch.
+     */
     internal fun filter(query: String) {
         val q = query.trim()
-        listModel.replaceAll(if (q.isEmpty()) choices else choices.filter { it.contains(q, ignoreCase = true) })
-        if (listModel.size > 0) list.selectedIndex = 0
+        val shown = if (q.isEmpty()) choices else choices.filter { it.contains(q, ignoreCase = true) }
+        listModel.replaceAll(shown)
+        if (shown.isNotEmpty()) list.selectedIndex = bestMatch(shown, q)
     }
 
     private fun move(delta: Int) {
@@ -109,3 +113,9 @@ class BranchPickerField(private val choices: List<String>, initial: String) : Ex
         popup = null
     }
 }
+
+/** Index in [shown] that Enter picks for [query]: exact match, else first prefix match, else the first. */
+internal fun bestMatch(shown: List<String>, query: String): Int =
+    shown.indexOf(query).takeIf { it >= 0 }
+        ?: shown.indexOfFirst { it.startsWith(query, ignoreCase = true) }.takeIf { it >= 0 }
+        ?: 0

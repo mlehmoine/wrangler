@@ -26,23 +26,29 @@ abstract class CommandAgent : AgentAdapter {
 
     private suspend fun launch(spec: SessionSpec, scope: CoroutineScope, resumeId: String?): AgentSession {
         (availability() as? Availability.Unavailable)?.let { error(it.reason) }
-        val cmd = withContext(Dispatchers.IO) { command(spec.progress) }
+        // Under an indicator that Stop (cancelling this coroutine) cancels, so a download in progress ends.
+        val cmd = withContext(Dispatchers.IO) { com.intellij.openapi.progress.coroutineToIndicator { _ -> command(spec.progress) } }
         // Shell env first, then the agent's own env wins. Claude in Chrome follows Wrangler's setting for Claude
         // agents; others ignore the variable.
-        val env = ClaudeCodeAdapter.shellEnv() + ClaudeCodeAdapter.chromeEnv(ClaudeCodeAdapter.chromeEnabled())
+        // WRANGLER_CHAT: the observed-mode hooks in the worktree's Claude settings must ignore this session.
+        val env = ClaudeCodeAdapter.shellEnv() + ClaudeCodeAdapter.chromeEnv(ClaudeCodeAdapter.chromeEnabled()) + (ClaudeHooks.CHAT_ENV to "1")
         return AcpSession.launch(cmd, spec.workingDir, env, scope, spec.clientFileOps, resumeId,
-            agentId = id, agentName = displayName, signIn = spec.signIn)
+            agentId = id, agentName = displayName, signIn = spec.signIn, mcpServers = spec.mcpServers, replayHistory = spec.replayHistory)
     }
 
     companion object {
         /** [cmd] as an executable: an absolute path, or found on [path] (default: the login shell's PATH). */
         fun resolve(cmd: String, path: String? = null): Path? {
-            val p = Path.of(cmd)
+            val p = runCatching { Path.of(cmd) }.getOrNull() ?: return null
             if (p.isAbsolute) return p.takeIf { Files.isExecutable(it) }
             val dirs = path ?: ClaudeCodeAdapter.shellEnv()["PATH"] ?: System.getenv("PATH") ?: return null
-            val names = if (System.getProperty("os.name").startsWith("Windows")) listOf(cmd, "$cmd.cmd", "$cmd.exe") else listOf(cmd)
+            // On Windows a bare name means `.cmd`/`.exe`: Node ships an extensionless `npx` shell script beside `npx.cmd`
+            // that Windows can't start.
+            val names = if (!System.getProperty("os.name").startsWith("Windows")) listOf(cmd)
+                else if (cmd.substringAfterLast('/').substringAfterLast('\\').contains('.')) listOf(cmd)
+                else listOf("$cmd.cmd", "$cmd.exe")
             return dirs.split(File.pathSeparator).asSequence()
-                .flatMap { dir -> names.asSequence().map { Path.of(dir, it) } }
+                .flatMap { dir -> names.asSequence().mapNotNull { runCatching { Path.of(dir, it) }.getOrNull() } }
                 .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
         }
     }

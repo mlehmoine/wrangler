@@ -11,9 +11,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.BufferedReader
 import java.io.InputStream
@@ -22,7 +20,7 @@ import java.io.Writer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-class RpcException(val code: Int, message: String, val data: JsonElement? = null) : Exception(message)
+class RpcException(val code: Int, message: String) : Exception(message)
 
 /**
  * JSON-RPC 2.0, one message per line (ACP stdio transport). Malformed lines are reported via [onMalformed]
@@ -36,13 +34,13 @@ class JsonRpcConnection(
     private val onNotification: suspend (method: String, params: JsonElement?) -> Unit,
     private val onMalformed: (String) -> Unit = {},
     private val onClosed: () -> Unit = {},
-    /** Observes every raw message, e.g. for debugging/recording. */
-    private val trace: ((incoming: Boolean, JsonObject) -> Unit)? = null,
 ) {
     private val reader: BufferedReader = input.bufferedReader(Charsets.UTF_8)
     private val writer: Writer = output.writer(Charsets.UTF_8)
     private val nextId = AtomicInteger(0)
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonElement>>()
+    /** Set once the agent's output has ended: no reply can come any more. */
+    @Volatile private var closed = false
 
     fun start() {
         scope.launch(Dispatchers.IO) {
@@ -56,12 +54,12 @@ class JsonRpcConnection(
                         null
                     }
                     if (msg == null) { onMalformed(line); continue }
-                    trace?.invoke(true, msg)
-                    dispatch(msg)
+                    // A message of the wrong shape is skipped like an unparseable line: it mustn't end the connection.
+                    try { dispatch(msg) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { onMalformed(line) }
                 }
             } finally {
-                val closed = RpcException(-32000, "Connection closed")
-                pending.values.forEach { it.completeExceptionally(closed) }
+                closed = true
+                pending.values.forEach { it.completeExceptionally(connectionClosed()) }
                 pending.clear()
                 onClosed()
             }
@@ -83,7 +81,8 @@ class JsonRpcConnection(
                 } catch (e: Exception) {
                     errorResponse(id, -32603, e.message ?: e.toString())
                 }
-                send(response)
+                // The agent may be gone by now (e.g. stopped while a permission question was open).
+                runCatching { sendOnIo(response) }
             }
             method != null -> runCatching { onNotification(method, msg["params"]) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             id != null -> {
@@ -92,7 +91,7 @@ class JsonRpcConnection(
                 val error = msg["error"] as? JsonObject
                 if (error != null) {
                     deferred.completeExceptionally(
-                        RpcException(error["code"]?.jsonPrimitive?.int ?: -32603, error["message"]?.jsonPrimitive?.content ?: "error", error["data"])
+                        RpcException((error["code"] as? JsonPrimitive)?.intOrNull ?: -32603, (error["message"] as? JsonPrimitive)?.content ?: "error")
                     )
                 } else {
                     deferred.complete(msg["result"] ?: JsonNull)
@@ -105,8 +104,14 @@ class JsonRpcConnection(
         val id = nextId.incrementAndGet()
         val deferred = CompletableDeferred<JsonElement>()
         pending[id] = deferred
-        send(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("method", method); put("params", params) })
         return try {
+            // Checked after registering: either this sees the close, or the reader's cleanup sees this request.
+            if (closed) throw connectionClosed()
+            try {
+                sendOnIo(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("method", method); put("params", params) })
+            } catch (e: java.io.IOException) {
+                throw RpcException(CONNECTION_CLOSED, "Connection closed: ${e.message}")
+            }
             deferred.await()
         } finally {
             pending.remove(id)
@@ -117,8 +122,10 @@ class JsonRpcConnection(
         send(buildJsonObject { put("jsonrpc", "2.0"); put("method", method); put("params", params) })
     }
 
+    /** A write blocks while the agent isn't reading (its stdin pipe is full): never on a thread of the Default pool. */
+    private suspend fun sendOnIo(msg: JsonObject) = kotlinx.coroutines.withContext(Dispatchers.IO) { send(msg) }
+
     private fun send(msg: JsonObject) {
-        trace?.invoke(false, msg)
         synchronized(writer) {
             writer.write(JSON.encodeToString(JsonObject.serializer(), msg))
             writer.write("\n")
@@ -130,12 +137,16 @@ class JsonRpcConnection(
         runCatching { synchronized(writer) { writer.close() } }
     }
 
+    private fun connectionClosed() = RpcException(CONNECTION_CLOSED, "Connection closed")
+
     private fun errorResponse(id: JsonElement, code: Int, message: String) = buildJsonObject {
         put("jsonrpc", "2.0"); put("id", id)
         put("error", buildJsonObject { put("code", code); put("message", message) })
     }
 
     companion object {
+        /** Our own code (JSON-RPC's implementation-defined range) for "the agent went away"; not ACP's -32000 auth_required. */
+        const val CONNECTION_CLOSED = -32099
         val JSON = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
     }
 }

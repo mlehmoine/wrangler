@@ -1,5 +1,7 @@
 package io.github.mlehmoine.wrangler.git
 
+import io.github.mlehmoine.wrangler.util.Processes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -14,7 +16,7 @@ data class GitResult(val exitCode: Int, val stdout: String, val stderr: String) 
 
 class GitException(message: String, val result: GitResult) : Exception(message)
 
-/** Thin wrapper over the `git` executable. Never used with destructive flags (DESIGN §3.6 rule 1). */
+/** Thin wrapper over the `git` executable. `--force` only through [WorktreeOps.forceRemoveWorktree] (DESIGN §3.6). */
 class GitCli(private val executable: String = "git") {
     suspend fun run(cwd: Path, vararg args: String): GitResult = withContext(Dispatchers.IO) {
         val process = ProcessBuilder(listOf(executable) + args)
@@ -28,7 +30,8 @@ class GitCli(private val executable: String = "git") {
         coroutineScope {
             val out = async(Dispatchers.IO) { process.inputStream.readBytes().toString(Charsets.UTF_8) }
             val err = async(Dispatchers.IO) { process.errorStream.readBytes().toString(Charsets.UTF_8) }
-            val code = runInterruptible { process.waitFor() }
+            // Cancelled (e.g. a fetch from an unreachable remote): kill git and its ssh, which also ends the readers.
+            val code = try { runInterruptible { process.waitFor() } } catch (e: CancellationException) { Processes.killTree(process); throw e }
             GitResult(code, out.await(), err.await())
         }
     }

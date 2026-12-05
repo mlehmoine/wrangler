@@ -4,8 +4,8 @@ import io.github.mlehmoine.wrangler.agents.AgentEvent
 import io.github.mlehmoine.wrangler.agents.AgentSession
 import io.github.mlehmoine.wrangler.agents.ClientFileOps
 import io.github.mlehmoine.wrangler.agents.EndReason
-import io.github.mlehmoine.wrangler.agents.acp.AcpUpdates.str
-import io.github.mlehmoine.wrangler.setup.ScriptRunner
+import io.github.mlehmoine.wrangler.agents.JsonFields.str
+import io.github.mlehmoine.wrangler.util.Processes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +45,11 @@ class AcpSession private constructor(
     private val agentName: String = agentId,
     private val signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
     private val command: AcpCommand? = null,
+    private val mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
+    /** Resuming a session Wrangler has no log of (taken over from the terminal): show its history as it replays. */
+    private val replayHistory: Boolean = false,
 ) : AgentSession {
+    override val pid: Long? get() = process?.pid()
     private val channel = Channel<AgentEvent>(Channel.UNLIMITED)
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
 
@@ -57,9 +61,15 @@ class AcpSession private constructor(
 
     private val permissions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     private val stderrTail = ArrayDeque<String>()
+
+    /** The last lines of stderr (and of stdout that wasn't JSON-RPC), for the message when the agent fails. */
+    private fun addTail(line: String) = synchronized(stderrTail) {
+        stderrTail.addLast(line)
+        while (stderrTail.size > 20) stderrTail.removeFirst()
+    }
     @Volatile private var stopping = false
     @Volatile private var suppressUpdates = false
-    @Volatile private var ended = false
+    private val ended = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun emit(e: AgentEvent) { channel.trySend(e) }
 
@@ -121,8 +131,12 @@ class AcpSession private constructor(
                 put("prompt", buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", text) }) })
             }) as? JsonObject
             emit(AgentEvent.TurnEnded(result?.str("stopReason") ?: "end_turn"))
-        } catch (e: RpcException) {
-            if (!ended) emit(AgentEvent.Error(e.message ?: "Prompt failed"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            emit(AgentEvent.TurnEnded("cancelled"))
+            throw e
+        } catch (e: Exception) {
+            // A prompt cut off by Stop isn't an error worth showing.
+            if (!ended.get() && !stopping) emit(AgentEvent.Error(e.message ?: "Prompt failed"))
             emit(AgentEvent.TurnEnded("error"))
         }
     }
@@ -167,7 +181,7 @@ class AcpSession private constructor(
 
     /** `session/cancel`; outstanding permission requests must be answered "cancelled". */
     override suspend fun interrupt() {
-        rpc.notify("session/cancel", buildJsonObject { put("sessionId", sessionId) })
+        withContext(Dispatchers.IO) { rpc.notify("session/cancel", buildJsonObject { put("sessionId", sessionId) }) }
         permissions.keys.toList().forEach { answerPermission(it, null) }
     }
 
@@ -176,24 +190,37 @@ class AcpSession private constructor(
         if (stopping) return
         stopping = true
         permissions.keys.toList().forEach { answerPermission(it, null) }
-        rpc.close()
-        if (process != null) withContext(Dispatchers.IO) {
-            if (!process.waitFor(3, TimeUnit.SECONDS)) ScriptRunner.killTree(process)
+        if (process == null) rpc.close()
+        else withContext(Dispatchers.IO) {
+            // Children (MCP servers, a shell) as they are now: they outlive the agent otherwise.
+            val tree = process.toHandle().descendants().toList()
+            // Closing stdin waits for a write in progress, which a hung agent may never let finish: not on this
+            // coroutine, which must get to the kill below. Killing it ends that write.
+            scope.launch(Dispatchers.IO) { rpc.close() }
+            if (!process.waitFor(3, TimeUnit.SECONDS)) Processes.killTree(process)
+            // What it left running gets the chance to shut down (an MCP server flushing its state), then is killed.
+            Processes.forceAfter(tree.filter { it.isAlive }.onEach { it.destroy() }, graceMs = 1_000)
         }
         end(AgentEvent.SessionEnded(EndReason.STOPPED))
     }
 
+    /** Once only: the process can exit by itself while the user presses Stop. */
     private fun end(e: AgentEvent.SessionEnded) {
-        if (ended) return
-        ended = true
+        if (!ended.compareAndSet(false, true)) return
         emit(e)
         channel.close()
     }
 
     private fun onClosed() {
+        // Questions the agent asked can't be answered any more: release the coroutines waiting on them.
+        permissions.keys.toList().forEach { permissions.remove(it)?.complete(null) }
         if (stopping) return
         scope.launch(Dispatchers.IO) {
-            val code = process?.let { runInterruptible { it.waitFor() } }
+            // Its output ended (or was unreadable) but it may still be running: give it a moment, then stop it.
+            val code = process?.let {
+                if (!runInterruptible { it.waitFor(5, TimeUnit.SECONDS) }) Processes.killTree(it)
+                runInterruptible { it.waitFor() }
+            }
             val tail = synchronized(stderrTail) { stderrTail.joinToString("\n") }
             end(
                 if (code == 0 || process == null) AgentEvent.SessionEnded(EndReason.EXITED, code)
@@ -248,7 +275,16 @@ class AcpSession private constructor(
 
     private fun sessionParams() = buildJsonObject {
         put("cwd", workingDir.toString())
-        put("mcpServers", JsonArray(emptyList()))   // TODO: MCP passthrough setting (DESIGN §4.2.1)
+        put("mcpServers", JsonArray(offeredMcpServers.map { it.toAcp() }))
+    }
+
+    /** [mcpServers] this agent can connect to; it's told once about the others. */
+    private val offeredMcpServers by lazy {
+        val (ok, skipped) = io.github.mlehmoine.wrangler.agents.McpConfig.supported(mcpServers, agentCapabilities)
+        if (skipped.isNotEmpty()) emit(AgentEvent.Note(
+            "$agentName can't connect to MCP servers over ${skipped.map { it.transport.value }.distinct().joinToString(" or ")}, " +
+                "so these weren't passed to it: ${skipped.joinToString(", ") { it.name }}."))
+        ok
     }
 
     private suspend fun newSession() {
@@ -259,20 +295,35 @@ class AcpSession private constructor(
         emitConfigOptions(result["configOptions"])
     }
 
+    private var announced: String? = null
+
+    /** Once per session: a sign-in runs [reattach] a second time. */
+    private fun announce(id: String) {
+        if (announced == id) return
+        announced = id
+        emit(AgentEvent.SessionStarted(id, agentId, resumed = true))
+    }
+
     /** Prefers `session/resume` (no replay; we have our own log), else `session/load` with replay suppressed. */
     private suspend fun reattach(id: String) {
         sessionId = id
         val caps = agentCapabilities["sessionCapabilities"] as? JsonObject
         val params = buildJsonObject { put("sessionId", id); sessionParams().forEach { (k, v) -> put(k, v) } }
+        val canLoad = (agentCapabilities["loadSession"] as? JsonPrimitive)?.content == "true"
         val result = when {
+            replayHistory && canLoad -> {
+                // Started first, so the chat files the replayed history under this session (and logs it).
+                announce(id)
+                rpc.request("session/load", params)
+            }
             caps?.containsKey("resume") == true -> rpc.request("session/resume", params)
-            (agentCapabilities["loadSession"] as? JsonPrimitive)?.content == "true" -> {
+            canLoad -> {
                 suppressUpdates = true
                 try { rpc.request("session/load", params) } finally { suppressUpdates = false }
             }
             else -> throw RpcException(-32601, "Agent can't resume sessions")
         }
-        emit(AgentEvent.SessionStarted(id, agentId, resumed = true))
+        announce(id)
         (result as? JsonObject)?.let { AcpUpdates.modes(it) }?.let(::emit)
         emitConfigOptions((result as? JsonObject)?.get("configOptions"))
     }
@@ -291,32 +342,56 @@ class AcpSession private constructor(
             fileOps: ClientFileOps?,
             resumeId: String? = null,
             agentId: String,
-            onStderr: (String) -> Unit = {},
             agentName: String = agentId,
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
+            mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
+            replayHistory: Boolean = false,
+        ): AcpSession {
+            var started: Process? = null
+            try {
+                return launchIn(cmd, cwd, environment, scope, fileOps, resumeId, agentId, agentName, signIn, mcpServers, replayHistory) { started = it }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Cancelled just as the session opened: withContext drops the result, so stop the process here.
+                started?.let(Processes::killTree)
+                throw e
+            }
+        }
+
+        private suspend fun launchIn(
+            cmd: AcpCommand, cwd: Path, environment: Map<String, String>, scope: CoroutineScope, fileOps: ClientFileOps?,
+            resumeId: String?, agentId: String, agentName: String,
+            signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)?,
+            mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer>,
+            replayHistory: Boolean,
+            onStarted: (Process) -> Unit,
         ): AcpSession = withContext(Dispatchers.IO) {
             val process = ProcessBuilder(listOf(cmd.command) + cmd.args)
                 .directory(cwd.toFile())
                 .also { it.environment().putAll(environment); it.environment().putAll(cmd.env) }
                 .start()
-            val session = AcpSession(process, scope, fileOps, cwd, agentId, agentName, signIn, cmd)
+            onStarted(process)
+            val session = AcpSession(process, scope, fileOps, cwd, agentId, agentName, signIn, cmd, mcpServers, replayHistory)
             // Project closed / plugin unloaded: never leave agent processes behind.
-            scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { if (process.isAlive) ScriptRunner.killTree(process) }
+            val onScopeEnd = scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion {
+                // Ask everything to stop right here (the IDE may be exiting); only the wait and the force-kill go to
+                // the background, so the thread closing the window doesn't block.
+                if (process.isAlive) {
+                    val tree = Processes.signal(process)
+                    com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { Processes.finish(process, tree) }
+                }
+            }
+            process.onExit().thenRun { onScopeEnd?.dispose() }
             scope.launch(Dispatchers.IO) {
                 process.errorStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        onStderr(line)
-                        synchronized(session.stderrTail) {
-                            session.stderrTail.addLast(line)
-                            while (session.stderrTail.size > 20) session.stderrTail.removeFirst()
-                        }
+                        session.addTail(line)
                     }
                 }
             }
             try {
                 session.open(process.inputStream, process.outputStream, resumeId)
             } catch (e: Exception) {
-                ScriptRunner.killTree(process)
+                Processes.killTree(process)
                 throw e
             }
             session
@@ -327,7 +402,10 @@ class AcpSession private constructor(
             input: java.io.InputStream, output: java.io.OutputStream, cwd: Path, scope: CoroutineScope,
             fileOps: ClientFileOps? = null, resumeId: String? = null, agentId: String = "test",
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
-        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId, signIn = signIn).also { it.open(input, output, resumeId) }
+            mcpServers: List<io.github.mlehmoine.wrangler.agents.McpServer> = emptyList(),
+            replayHistory: Boolean = false,
+        ): AcpSession = AcpSession(null, scope, fileOps, cwd, agentId, signIn = signIn, mcpServers = mcpServers, replayHistory = replayHistory)
+            .also { it.open(input, output, resumeId) }
     }
 
     private suspend fun open(input: java.io.InputStream, output: java.io.OutputStream, resumeId: String?) {
@@ -335,7 +413,7 @@ class AcpSession private constructor(
             input, output, scope,
             onRequest = ::onRequest,
             onNotification = { m, p -> onNotification(m, p) },
-            onMalformed = { line -> synchronized(stderrTail) { stderrTail.addLast("malformed: ${line.take(200)}") } },
+            onMalformed = { line -> addTail("malformed: ${line.take(200)}") },
             onClosed = ::onClosed,
         )
         rpc.start()

@@ -15,24 +15,27 @@ sealed interface SessionState {
 
     companion object {
         /** Folds [events] (one session, or several consecutive ones) into the current state. */
-        fun of(events: List<AgentEvent>, initial: SessionState = NotStarted): SessionState {
-            var state = initial
-            val pendingPermissions = mutableSetOf<String>()
-            for (e in events) {
-                state = when (e) {
-                    is AgentEvent.SessionStarted -> { pendingPermissions.clear(); Idle }
-                    is AgentEvent.TurnStarted -> Working
-                    is AgentEvent.PermissionRequested -> { pendingPermissions += e.requestId; AwaitingPermission }
-                    is AgentEvent.PermissionResolved -> {
-                        pendingPermissions -= e.requestId
-                        if (state is AwaitingPermission && pendingPermissions.isEmpty()) Working else state
-                    }
-                    is AgentEvent.TurnEnded -> { pendingPermissions.clear(); if (state is Ended) state else Idle }
-                    is AgentEvent.SessionEnded -> Ended(e.reason, e.message)
-                    else -> state
+        fun of(events: List<AgentEvent>, initial: SessionState = NotStarted): SessionState =
+            Fold(initial).also { f -> events.forEach(f::add) }.state
+    }
+
+    /** The fold, one event at a time, for a live chat. */
+    class Fold(var state: SessionState = NotStarted) {
+        private val pendingPermissions = mutableSetOf<String>()
+
+        fun add(e: AgentEvent) {
+            state = when (e) {
+                is AgentEvent.SessionStarted -> { pendingPermissions.clear(); Idle }
+                is AgentEvent.TurnStarted -> Working
+                is AgentEvent.PermissionRequested -> { pendingPermissions += e.requestId; AwaitingPermission }
+                is AgentEvent.PermissionResolved -> {
+                    pendingPermissions -= e.requestId
+                    if (state is AwaitingPermission && pendingPermissions.isEmpty()) Working else state
                 }
+                is AgentEvent.TurnEnded -> { pendingPermissions.clear(); if (state is Ended) state else Idle }
+                is AgentEvent.SessionEnded -> { pendingPermissions.clear(); Ended(e.reason, e.message) }
+                else -> state
             }
-            return state
         }
     }
 }

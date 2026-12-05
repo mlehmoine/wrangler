@@ -151,12 +151,16 @@ class AgentsConfigurable : Configurable {
     }
 
     override fun reset() {
+        availability.clear()
         model.replaceAll(rows(WranglerSettings.getInstance().state))
     }
 
     override fun disposeUIResources() { panel = null }
 
     private fun key(b: WranglerSettings.CustomAgentBean) = listOf(b.name, b.command, b.args, b.env)
+
+    /** Checked once per agent, not on every repaint: it looks through PATH. */
+    private val availability = HashMap<String, Availability>()
 
     private inner class Renderer : ColoredListCellRenderer<Row>() {
         override fun customizeCellRenderer(list: JList<out Row>, value: Row?, index: Int, selected: Boolean, hasFocus: Boolean) {
@@ -167,7 +171,7 @@ class AgentsConfigurable : Configurable {
                     val agent = AcpRegistry.getInstance().find(value.id)
                     append(agent?.name ?: value.id)
                     append("   ACP Registry" + (agent?.let { " · ${it.version}" } ?: ""), SimpleTextAttributes.GRAYED_ATTRIBUTES)
-                    (RegistryAgentAdapter(value.id).availability() as? Availability.Unavailable)?.let {
+                    (availability.getOrPut(value.id) { RegistryAgentAdapter(value.id).availability() } as? Availability.Unavailable)?.let {
                         append("   " + it.reason, SimpleTextAttributes.ERROR_ATTRIBUTES)
                     }
                 }
@@ -194,6 +198,10 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
     private val search = SearchTextField(false)
     private val status = com.intellij.ui.components.JBLabel()
     private var all: List<RegistryAgent> = emptyList()
+    /** Until the registry has answered. */
+    private var loading = true
+    /** Checked once per agent, not on every repaint: it looks through PATH. */
+    private val availability = HashMap<String, Availability>()
 
     init {
         title = "Add Agents from the ACP Registry"
@@ -205,8 +213,7 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
                 append(value.name)
                 append("  ${value.version}", SimpleTextAttributes.GRAYED_ATTRIBUTES)
                 value.description?.let { append("   $it", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES) }
-                val adapter = RegistryAgentAdapter(value.id) { value }
-                (adapter.availability() as? Availability.Unavailable)?.let { append("   " + it.reason, SimpleTextAttributes.ERROR_ATTRIBUTES) }
+                (availability.getOrPut(value.id) { RegistryAgentAdapter(value.id) { value }.availability() } as? Availability.Unavailable)?.let { append("   " + it.reason, SimpleTextAttributes.ERROR_ATTRIBUTES) }
             }
         }
         list.addListSelectionListener { isOKActionEnabled = !list.isSelectionEmpty }
@@ -217,9 +224,10 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
         ApplicationManager.getApplication().executeOnPooledThread {
             val fresh = runCatching { AcpRegistry.getInstance().refresh() }
             ApplicationManager.getApplication().invokeLater({
+                loading = false
                 fresh.onSuccess { show(it); status.text = "" }
-                    .onFailure { status.text = if (all.isEmpty()) "Couldn't load the ACP Registry: ${it.message}" else "Showing the saved list: couldn't update it (${it.message})" }
-            }, ModalityState.any())
+                    .onFailure { filter(); status.text = if (all.isEmpty()) "Couldn't load the ACP Registry: ${it.message}" else "Showing the saved list: couldn't update it (${it.message})" }
+            }, ModalityState.any()) { isDisposed }   // the dialog may be closed by then
         }
         init()
     }
@@ -232,7 +240,7 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
     private fun filter() {
         val q = search.text.trim().lowercase()
         model.replaceAll(all.filter { q.isEmpty() || q in it.name.lowercase() || q in it.id || q in it.description.orEmpty().lowercase() })
-        list.emptyText.text = if (all.isEmpty()) "Loading…" else "No matching agents"
+        list.emptyText.text = if (all.isEmpty() && loading) "Loading…" else "No matching agents"
     }
 
     fun chosen(): List<RegistryAgent> = list.selectedValuesList

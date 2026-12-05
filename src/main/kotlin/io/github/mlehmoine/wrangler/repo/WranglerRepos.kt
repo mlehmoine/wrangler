@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.repo
 
+import io.github.mlehmoine.wrangler.util.childScope
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.PersistentStateComponent
@@ -20,8 +21,6 @@ import io.github.mlehmoine.wrangler.setup.SetupService
 import io.github.mlehmoine.wrangler.tasks.WranglerState
 import io.github.mlehmoine.wrangler.tasks.TaskService
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import java.nio.file.Path
 import java.util.Optional
@@ -56,7 +55,7 @@ class RepoContext internal constructor(
     internal val state: WranglerState,
     parentScope: CoroutineScope,
 ) {
-    val scope: CoroutineScope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
+    val scope: CoroutineScope = parentScope.childScope()
 
     /** Logs and per-task files: `<system>/wrangler/repo-<hash>/`. */
     val dataDir: Path = Path.of(PathManager.getSystemPath(), "wrangler", "repo-" + WorktreePaths.shortHash(key))
@@ -64,6 +63,8 @@ class RepoContext internal constructor(
     val tasks: TaskService = TaskService(this)
     val sessions: SessionManager = SessionManager(this)
     val setup: SetupService = SetupService(this)
+    val attention = io.github.mlehmoine.wrangler.ui.AttentionNotifier(this)
+    val observed = io.github.mlehmoine.wrangler.agents.ObservedSessions(this)
 
     /** Open windows on this repository. */
     fun projects(): List<Project> = ProjectManager.getInstance().openProjects
@@ -83,13 +84,33 @@ class RepoContext internal constructor(
 }
 
 @Service(Service.Level.APP)
-@State(name = "WranglerRepos", storages = [Storage("wrangler.xml")])
+// Machine-specific (absolute paths, script approvals): never synced. Shares the file with WranglerSettings.
+@State(name = "WranglerRepos", storages = [Storage("wrangler.xml", roamingType = com.intellij.openapi.components.RoamingType.DISABLED)])
 class WranglerRepos(private val scope: CoroutineScope) : PersistentStateComponent<WranglerReposState> {
     private var state = WranglerReposState()
     private val contexts = ConcurrentHashMap<String, RepoContext>()
 
-    override fun getState(): WranglerReposState = state
-    override fun loadState(loaded: WranglerReposState) { state = loaded }
+    /**
+     * A copy for the IDE to save on its own thread: each repository's state is copied under the lock its
+     * [TaskService] changes it with, so a save never sees a half-made change.
+     */
+    override fun getState(): WranglerReposState = synchronized(this) {
+        WranglerReposState().also { copy ->
+            copy.fartImportDone = state.fartImportDone
+            copy.repos = state.repos.mapTo(mutableListOf()) { e ->
+                RepoEntry().also { it.key = e.key; it.state = synchronized(e.state) { e.state.copy() } }
+            }
+        }
+    }
+
+    /**
+     * Only before any repository is open. Later (e.g. Settings Sync reloading `wrangler.xml`), open repositories
+     * keep their live state, which would otherwise be detached from what is saved.
+     */
+    override fun loadState(loaded: WranglerReposState) = synchronized(this) {
+        if (contexts.isEmpty()) state = loaded
+        else LOG.info("Ignoring a reload of wrangler.xml while repositories are open")
+    }
 
     /** Where [project] sits in git terms; cached for the project's lifetime. */
     fun location(project: Project): RepoLocation? {
@@ -132,6 +153,7 @@ class WranglerRepos(private val scope: CoroutineScope) : PersistentStateComponen
     }
 
     companion object {
+        private val LOG = com.intellij.openapi.diagnostic.logger<WranglerRepos>()
         private val LOCATION = Key.create<Optional<RepoLocation>>("Wrangler.RepoLocation")
         fun getInstance(): WranglerRepos = service()
     }

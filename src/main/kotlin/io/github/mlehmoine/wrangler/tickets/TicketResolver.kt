@@ -19,7 +19,16 @@ interface TicketResolver {
     companion object {
         val EP_NAME: ExtensionPointName<TicketResolver> = ExtensionPointName.create("io.github.mlehmoine.wrangler.ticketResolver")
 
-        fun resolveAny(input: String, resolvers: List<TicketResolver> = EP_NAME.extensionList): Ticket? =
-            resolvers.firstNotNullOfOrNull { runCatching { it.resolve(input.trim()) }.getOrNull() }
+        /**
+         * The ticket for a URL, optionally followed by a title: `https://github.com/acme/shop/issues/42 Fix the cart`.
+         * A title typed after the URL wins over one taken from it.
+         */
+        fun resolveAny(input: String, resolvers: List<TicketResolver> = EP_NAME.extensionList): Ticket? {
+            val trimmed = input.trim()
+            val url = trimmed.substringBefore(' ').substringBefore('\t')
+            val title = trimmed.removePrefix(url).trim().replace(Regex("\\s+"), " ")
+            val ticket = resolvers.firstNotNullOfOrNull { runCatching { it.resolve(url) }.getOrNull() } ?: return null
+            return if (title.isEmpty()) ticket else ticket.copy(title = title)
+        }
     }
 }

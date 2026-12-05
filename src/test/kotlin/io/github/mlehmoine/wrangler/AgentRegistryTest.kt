@@ -1,6 +1,8 @@
 package io.github.mlehmoine.wrangler
 
+import io.github.mlehmoine.wrangler.agents.AgentEvent
 import io.github.mlehmoine.wrangler.agents.AuthMethod
+import io.github.mlehmoine.wrangler.agents.McpConfig
 import io.github.mlehmoine.wrangler.agents.SignInNeeded
 import io.github.mlehmoine.wrangler.agents.SignInRequest
 import io.github.mlehmoine.wrangler.agents.acp.AcpSession
@@ -12,6 +14,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -124,6 +129,28 @@ class AgentRegistryTest {
         }
     }
 
+    @Test fun registryIdsAndVersionsStayInsideTheInstallRoot() {
+        val root = tmp.newFolder("agents").toPath()
+        val keep = Files.writeString(root.resolve("other-agent"), "keep")
+        val installer = AgentInstaller(root) { _, to -> Files.writeString(to, "#!/bin/sh\n") }
+        val exe = installer.ensure(RegistryAgent("..", "Dots", ".."), RegistryAgent.Binary("https://example.com/agent", "agent"))
+        assertTrue(exe.startsWith(root) && exe.parent.parent.parent == root, exe.toString())
+        assertTrue(Files.exists(keep))
+        assertEquals("_..", AgentInstaller.safe(".."))
+        assertEquals("a_b", AgentInstaller.safe("a/b"))
+    }
+
+    @Test fun refusesACommandThatLinksOutOfTheArchive() {
+        val src = tmp.newFolder("linksrc").toPath()
+        Files.createSymbolicLink(src.resolve("agent"), Path.of("/bin/sh"))
+        val tarball = tmp.root.toPath().resolve("link.tar.gz")
+        assertEquals(0, ProcessBuilder("tar", "-czf", tarball.toString(), "-C", src.toString(), "agent").inheritIO().start().waitFor())
+        val installer = AgentInstaller(tmp.newFolder("linkagents").toPath()) { _, to -> Files.copy(tarball, to) }
+        assertFailsWith<IllegalStateException> {
+            installer.ensure(RegistryAgent("l", "L", "1"), RegistryAgent.Binary("https://example.com/link.tar.gz", "agent"))
+        }
+    }
+
     @Test fun unpacksTarballs() {
         val src = tmp.newFolder("src").toPath()
         Files.writeString(Files.createDirectories(src.resolve("dist")).resolve("agent"), "#!/bin/sh\n")
@@ -144,12 +171,18 @@ class AgentRegistryTest {
     }
 
     /** A scripted agent: answers each client request with [reply] (method → result or error). */
-    private class ScriptedAgent(private val reply: (method: String, attempt: Int) -> JsonObject) {
+    private class ScriptedAgent(
+        /** Lines (notifications) the agent sends before answering a request. */
+        private val before: (method: String) -> List<String> = { emptyList() },
+        private val reply: (method: String, attempt: Int) -> JsonObject,
+    ) {
         val toClient = PipedOutputStream()
         val clientReads = PipedInputStream(toClient, 1 shl 16)
         val fromClientSink = PipedOutputStream()
         private val fromClient = PipedInputStream(fromClientSink, 1 shl 16).bufferedReader()
         val calls = mutableListOf<String>()
+        /** Each request's params, by method (the last one). */
+        val params = java.util.concurrent.ConcurrentHashMap<String, JsonObject>()
 
         fun run() = thread(isDaemon = true) {
             val attempts = mutableMapOf<String, Int>()
@@ -159,7 +192,9 @@ class AgentRegistryTest {
                 val method = (msg["method"] as? JsonPrimitive)?.content ?: continue
                 val id = msg["id"] ?: continue
                 synchronized(calls) { calls += method }
+                (msg["params"] as? JsonObject)?.let { params[method] = it }
                 val n = attempts.merge(method, 1, Int::plus)!!
+                before(method).forEach { toClient.write((it + "\n").toByteArray()) }
                 val out = JsonObject(mapOf("jsonrpc" to JsonPrimitive("2.0"), "id" to id) + reply(method, n))
                 toClient.write((out.toString() + "\n").toByteArray()); toClient.flush()
             }
@@ -221,5 +256,82 @@ class AgentRegistryTest {
         }
         assertEquals(-32000, e.code)
         assertNull(agent.calls.firstOrNull { it == "authenticate" })
+    }
+
+    @Test fun passesTheMcpServersTheAgentCanUse() = runBlocking {
+        val agent = ScriptedAgent { method, _ ->
+            when (method) {
+                "initialize" -> result("""{"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": true}}}""")
+                "session/new" -> result("""{"sessionId": "s1"}""")
+                else -> result("{}")
+            }
+        }.also { it.run() }
+        val servers = McpConfig.parse("""{"mcpServers": {
+            "files": {"command": "npx", "args": ["-y", "files-mcp"], "env": {"ROOT": "/w"}},
+            "docs": {"type": "http", "url": "https://docs.example.com/mcp", "headers": {"Authorization": "Bearer t"}},
+            "old": {"type": "sse", "url": "https://old.example.com/sse"}
+        }}""", emptyMap())
+        val session = withTimeout(10_000) {
+            AcpSession.connect(agent.clientReads, agent.fromClientSink, Path.of("/work"), scope, mcpServers = servers)
+        }
+        val sent = agent.params.getValue("session/new")["mcpServers"] as kotlinx.serialization.json.JsonArray
+        assertEquals(
+            Json.parseToJsonElement("""[
+                {"name": "files", "command": "npx", "args": ["-y", "files-mcp"], "env": [{"name": "ROOT", "value": "/w"}]},
+                {"name": "docs", "type": "http", "url": "https://docs.example.com/mcp", "headers": [{"name": "Authorization", "value": "Bearer t"}]}
+            ]"""),
+            sent,
+        )
+        val note = withTimeout(10_000) { session.events.first { it is AgentEvent.Note } } as AgentEvent.Note
+        assertTrue("sse" in note.text && "old" in note.text, note.text)
+    }
+
+    @Test fun aTakeOverShowsTheReplayedHistory() = runBlocking {
+        fun update(json: String) = """{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "cli-1", "update": $json}}"""
+        val agent = ScriptedAgent(
+            before = { m -> if (m == "session/load") listOf(
+                update("""{"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "fix the cart"}}"""),
+                update("""{"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}}"""),
+            ) else emptyList() },
+        ) { method, _ ->
+            when (method) {
+                // It could resume without replay, but a take-over needs the history.
+                "initialize" -> result("""{"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}}}""")
+                else -> result("{}")
+            }
+        }.also { it.run() }
+        val session = withTimeout(10_000) {
+            AcpSession.connect(agent.clientReads, agent.fromClientSink, Path.of("/work"), scope, resumeId = "cli-1", replayHistory = true)
+        }
+        assertEquals(listOf("initialize", "session/load"), agent.calls)
+        val events = withTimeout(10_000) { session.events.take(3).toList() }
+        assertTrue(events[0] is AgentEvent.SessionStarted, events.toString())
+        assertEquals("fix the cart", (events[1] as AgentEvent.UserMessage).text)
+        assertEquals("Done.", (events[2] as AgentEvent.AssistantDelta).text)
+    }
+
+    /** Without a `plan` client capability, Claude Code's adapter sends its todo lists as plain `plan` updates, which Wrangler reads. */
+    @Test fun wranglerAsksForPlainPlanUpdates() = runBlocking {
+        val agent = ScriptedAgent { method, _ ->
+            when (method) {
+                "initialize" -> result("""{"protocolVersion": 1, "agentCapabilities": {}}""")
+                "session/new" -> result("""{"sessionId": "s1"}""")
+                else -> result("{}")
+            }
+        }.also { it.run() }
+        withTimeout(10_000) { AcpSession.connect(agent.clientReads, agent.fromClientSink, Path.of("/work"), scope) }
+        val caps = agent.params.getValue("initialize")["clientCapabilities"] as JsonObject
+        assertNull(caps["plan"])
+    }
+
+    @Test fun anOrdinaryResumeHidesTheReplay() = runBlocking {
+        val agent = ScriptedAgent { method, _ ->
+            when (method) {
+                "initialize" -> result("""{"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}}}""")
+                else -> result("{}")
+            }
+        }.also { it.run() }
+        withTimeout(10_000) { AcpSession.connect(agent.clientReads, agent.fromClientSink, Path.of("/work"), scope, resumeId = "s9") }
+        assertEquals(listOf("initialize", "session/resume"), agent.calls)
     }
 }

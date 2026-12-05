@@ -45,6 +45,18 @@ import io.github.mlehmoine.wrangler.agents.ToolStatus
 import kotlinx.coroutines.delay
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling
+import org.jetbrains.jewel.intui.markdown.bridge.create
+import org.jetbrains.jewel.intui.markdown.bridge.styling.create
+import org.jetbrains.jewel.intui.markdown.bridge.styling.extensions.github.tables.create
+import org.jetbrains.jewel.markdown.extensions.autolink.AutolinkProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughRendererExtension
+import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
+import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
+import org.jetbrains.jewel.markdown.processing.MarkdownProcessor
+import org.jetbrains.jewel.markdown.rendering.MarkdownBlockRenderer
+import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.OutlinedButton
@@ -59,9 +71,15 @@ private val Removed = Color(0x33E5534B)
 fun ChatTranscript(
     state: ChatState,
     onPermission: (requestId: String, optionId: String?) -> Unit,
-    onOpenPath: (path: String, line: Int?) -> Unit,
+    onOpenPath: (path: String) -> Unit,
 ) {
-    ProvideMarkdownStyling {
+    // GitHub's tables, ~~strikethrough~~ and bare links, as agents write them; the plain bridge setup has none.
+    val styling = remember(JewelTheme.instanceUuid) { MarkdownStyling.create() }
+    val processor = remember { MarkdownProcessor(listOf(GitHubTableProcessorExtension, GitHubStrikethroughProcessorExtension(), AutolinkProcessorExtension)) }
+    val renderer = remember(styling) {
+        MarkdownBlockRenderer.create(styling, listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension))
+    }
+    ProvideMarkdownStyling(markdownStyling = styling, markdownProcessor = processor, markdownBlockRenderer = renderer) {
         Column(Modifier.fillMaxSize().background(JewelTheme.globalColors.panelBackground)) {
             if (state.plan.isNotEmpty()) PlanPanel(state.plan)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -73,9 +91,9 @@ fun ChatTranscript(
 }
 
 @Composable
-private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit, onOpenPath: (String, Int?) -> Unit) {
+private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit, onOpenPath: (String) -> Unit) {
     val listState = rememberLazyListState()
-    val items = state.items
+    val items = listOfNotNull(state.setup) + state.items + terminalItems(state.terminal)
     // Follow the stream while you're at the bottom; don't yank the view if you've scrolled up to read.
     val lastSize = (items.lastOrNull() as? ChatItem.AssistantMsg)?.markdown?.length ?: 0
     LaunchedEffect(items.size, lastSize) {
@@ -93,7 +111,7 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
         items(items, key = { it.key }) { item ->
             when (item) {
                 is ChatItem.UserMsg -> UserMessage(item)
-                is ChatItem.AssistantMsg -> AssistantMessage(item)
+                is ChatItem.AssistantMsg -> AssistantMessage(item, onOpenPath)
                 is ChatItem.Thought -> ThoughtItem(item)
                 is ChatItem.ToolCard -> ToolCardItem(item, onOpenPath)
                 is ChatItem.PermissionCard -> PermissionCardItem(item, onPermission, onOpenPath)
@@ -101,6 +119,14 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
             }
         }
     }
+}
+
+/** A terminal session's conversation, under a note saying it's read-only and how to continue it here. */
+internal fun terminalItems(view: TerminalView?): List<ChatItem> {
+    view ?: return emptyList()
+    val header = if (view.live) "Claude Code is running in this task's terminal. Its conversation is shown here read-only."
+        else "Claude Code's session in the terminal has ended. Use Take Over in Chat (task menu) to continue it here."
+    return listOf(ChatItem.SystemNote("term-header-${view.live}", header)) + view.items
 }
 
 @Composable
@@ -117,13 +143,52 @@ private fun UserMessage(m: ChatItem.UserMsg) {
     }
 }
 
+/** What clicking a link in agent output does. */
+internal sealed interface LinkAction {
+    data class Browse(val url: String) : LinkAction
+    /** A file, relative to the task's worktree or absolute: opened in the editor. */
+    data class OpenFile(val path: String) : LinkAction
+    /** Any other scheme could launch something through the OS, and the link text can hide where it goes. */
+    data class Confirm(val url: String) : LinkAction
+    data object Nothing : LinkAction
+}
+
+/**
+ * Web and mail links open in the browser; links without a scheme (`src/Foo.kt`, as agents write them) and `file:`
+ * links open in the editor; anything else is shown, with its real target, before it opens.
+ */
+internal fun linkAction(url: String): LinkAction {
+    // Two letters at least: `C:\…` is a Windows path, not a scheme.
+    val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]+):").find(url)?.groupValues?.get(1)?.lowercase()
+    return when (scheme) {
+        null -> {
+            val path = url.substringBefore('#').substringBefore('?').let { runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), Charsets.UTF_8) }.getOrDefault(it) }
+            if (path.isBlank()) LinkAction.Nothing else LinkAction.OpenFile(path)
+        }
+        "http", "https", "mailto" -> LinkAction.Browse(url)
+        "file" -> runCatching { Path.of(java.net.URI(url)).toString() }.getOrNull()?.let { LinkAction.OpenFile(it) } ?: LinkAction.Confirm(url)
+        else -> LinkAction.Confirm(url)
+    }
+}
+
+private fun openLink(url: String, onOpenPath: (String) -> Unit) {
+    when (val action = linkAction(url)) {
+        is LinkAction.Browse -> BrowserUtil.browse(action.url)
+        is LinkAction.OpenFile -> onOpenPath(action.path)
+        is LinkAction.Confirm -> if (com.intellij.openapi.ui.Messages.showYesNoDialog(
+                "The agent's link opens:\n\n${action.url}\n\nOpen it?", "Open Link?", com.intellij.openapi.ui.Messages.getWarningIcon(),
+            ) == com.intellij.openapi.ui.Messages.YES) BrowserUtil.browse(action.url)
+        LinkAction.Nothing -> {}
+    }
+}
+
 @Composable
-private fun AssistantMessage(m: ChatItem.AssistantMsg) {
+private fun AssistantMessage(m: ChatItem.AssistantMsg, onOpenPath: (String) -> Unit) {
     Markdown(
         m.markdown,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         selectable = true,
-        onUrlClick = { BrowserUtil.browse(it) },
+        onUrlClick = { openLink(it, onOpenPath) },
     )
 }
 
@@ -138,9 +203,10 @@ private fun ThoughtItem(t: ChatItem.Thought) {
 }
 
 @Composable
-private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String, Int?) -> Unit) {
-    // Completed tool cards collapse to one line (DESIGN §6.3 long sessions).
-    var expanded by rememberSaveable(c.key) { mutableStateOf(false) }
+private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String) -> Unit) {
+    // Completed tool cards collapse to one line (DESIGN §6.3 long sessions). Setup shows its output while it runs or
+    // when it failed.
+    var expanded by rememberSaveable(c.key) { mutableStateOf(c.kind == "setup" && c.status != ToolStatus.COMPLETED) }
     Column(Modifier.fillMaxWidth().border(1.dp, JewelTheme.globalColors.borders.normal, CardShape)) {
         Row(
             Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 8.dp, vertical = 5.dp),
@@ -166,7 +232,7 @@ private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String, Int?) -> Uni
 }
 
 @Composable
-private fun PermissionCardItem(p: ChatItem.PermissionCard, onPermission: (String, String?) -> Unit, onOpenPath: (String, Int?) -> Unit) {
+private fun PermissionCardItem(p: ChatItem.PermissionCard, onPermission: (String, String?) -> Unit, onOpenPath: (String) -> Unit) {
     val pending = p.outcome == null
     val border = if (pending) JewelTheme.globalColors.text.warning else JewelTheme.globalColors.borders.normal
     Column(Modifier.fillMaxWidth().border(if (pending) 2.dp else 1.dp, border, CardShape).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -231,17 +297,18 @@ private fun WorkingFooter(state: ChatState) {
 }
 
 @Composable
-private fun PathLink(path: String, onOpenPath: (String, Int?) -> Unit) {
+private fun PathLink(path: String, onOpenPath: (String) -> Unit) {
     Text(
-        Path.of(path).fileName?.toString() ?: path,
+        // From the agent: a string that isn't a valid path just shows as is.
+        runCatching { Path.of(path).fileName?.toString() }.getOrNull() ?: path,
         color = JewelTheme.globalColors.text.info,
-        modifier = Modifier.clickable { onOpenPath(path, null) },
+        modifier = Modifier.clickable { onOpenPath(path) },
         fontWeight = FontWeight.Medium,
     )
 }
 
 @Composable
-private fun DiffView(d: FileDiff, onOpenPath: (String, Int?) -> Unit) {
+private fun DiffView(d: FileDiff, onOpenPath: (String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         PathLink(d.path, onOpenPath)
         Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
@@ -283,10 +350,7 @@ private fun statusColor(s: ToolStatus) = when (s) {
 
 private fun kindLabel(kind: String) = when (kind) {
     "read" -> "Read"; "edit" -> "Edit"; "delete" -> "Delete"; "move" -> "Move"; "search" -> "Search"
-    "execute" -> "Run"; "think" -> "Think"; "fetch" -> "Fetch"; "switch_mode" -> "Mode"; else -> "Tool"
+    "execute" -> "Run"; "setup" -> "Setup"; "think" -> "Think"; "fetch" -> "Fetch"; "switch_mode" -> "Mode"; else -> "Tool"
 }
 
-fun formatDuration(ms: Long): String {
-    val s = ms / 1000
-    return if (s < 60) "${s}s" else "${s / 60}m ${s % 60}s"
-}
+fun formatDuration(ms: Long): String = io.github.mlehmoine.wrangler.ui.TaskDetails.elapsed(ms)

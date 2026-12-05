@@ -74,6 +74,8 @@ class WranglerStartupActivity : ProjectActivity {
         tellAboutFart(project)
         if (System.getProperty("wrangler.debug.openFirstChat") == "true") debugOpenFirstChat(project, service)
         if (service.repoRoot() == null) return
+        ctx.attention.start()
+        ctx.observed.start()
         // Git events come per window; the refresh itself is per repository.
         project.messageBus.connect(window.scope).subscribe(GitRepository.GIT_REPO_CHANGE, GitRepositoryChangeListener { service.requestRefresh() })
         service.startRefreshing()

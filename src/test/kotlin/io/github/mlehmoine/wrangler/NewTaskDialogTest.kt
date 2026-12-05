@@ -3,7 +3,6 @@ package io.github.mlehmoine.wrangler
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import io.github.mlehmoine.wrangler.git.WorktreeInfo
-import io.github.mlehmoine.wrangler.setup.WranglerConfig
 import io.github.mlehmoine.wrangler.tasks.TaskRecord
 import io.github.mlehmoine.wrangler.ui.NewTaskContext
 import io.github.mlehmoine.wrangler.ui.NewTaskDialog
@@ -15,7 +14,7 @@ class NewTaskDialogTest : BasePlatformTestCase() {
 
     private fun dialog(mainHolder: TaskRecord? = null, hasCommits: Boolean = true, unmanaged: List<WorktreeInfo> = emptyList()): NewTaskDialog {
         val ctx = NewTaskContext(
-            repo = tmp.resolve("myrepo"), config = WranglerConfig.EMPTY, template = "{user}/{slug}",
+            template = "{user}/{slug}",
             userName = "Jane Doe", defaultBase = "main", currentBranch = "main",
             localBranches = listOf("main", "jane-doe/taken"), remoteBranches = listOf("origin/main"),
             mainDirty = false, hasCommits = hasCommits, mainHolder = mainHolder,
@@ -30,6 +29,15 @@ class NewTaskDialogTest : BasePlatformTestCase() {
         d.taskField.text = "https://linear.app/acme/issue/ENG-123/fix-login-redirect"
         assertEquals("jane-doe/eng-123-fix-login-redirect", d.branchField.text)
         assertTrue(d.worktreeField.text.endsWith("myrepo.wrangler/eng-123-fix-login-redirect"))
+        assertNull(d.doValidate())
+    }
+
+    fun testWorktreeDirectoryMustBeAFullPath() {
+        val d = dialog()
+        d.taskField.text = "Fix login"
+        d.worktreeField.text = "my-worktree"
+        assertNotNull(d.doValidate())
+        d.worktreeField.text = tmp.resolve("elsewhere/fix-login").toString()
         assertNull(d.doValidate())
     }
 

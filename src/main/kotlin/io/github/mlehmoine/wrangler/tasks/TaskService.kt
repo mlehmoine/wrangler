@@ -27,6 +27,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -75,7 +77,11 @@ class TaskService internal constructor(private val ctx: RepoContext) {
 
     val ops = WorktreeOps(GitCli())
 
-    init { publish() }
+    init {
+        // A setup that was running when the IDE quit or crashed never finished: say so, so it can be retried.
+        synchronized(state) { state.tasks.filter { it.setup == SetupState.RUNNING }.forEach { it.setup = SetupState.FAILED } }
+        publish()
+    }
 
     // ---- Repository & config ------------------------------------------------------------
 
@@ -87,7 +93,12 @@ class TaskService internal constructor(private val ctx: RepoContext) {
         WranglerConfig.EMPTY
     }
 
+    /** This repository's preferences. Read-only: change them through this service, which holds the state lock. */
     fun settings(): WranglerState = state
+
+    fun isScriptApproved(key: String): Boolean = synchronized(state) { key in state.approvedScripts }
+    fun approveScript(key: String) = synchronized(state) { state.approvedScripts += key }
+    fun rememberAgent(agentId: String) = synchronized(state) { state.lastAgentId = agentId }
 
     /** Later wins: built-in default → `.wrangler.json` → personal setting (DESIGN §3.3). */
     fun branchTemplate(config: WranglerConfig): String =
@@ -100,11 +111,13 @@ class TaskService internal constructor(private val ctx: RepoContext) {
         state.baseBranchOverride?.takeIf { it.isNotBlank() } ?: config.baseBranch
             ?: ops.defaultBranch(repo) ?: ops.currentBranch(repo) ?: "HEAD"
 
-    fun setupCommand(config: WranglerConfig): ScriptCommand? =
-        state.setupScriptOverride?.takeIf { it.isNotBlank() }?.let { ScriptCommand(listOf(it)) } ?: config.setup
+    fun setupCommand(config: WranglerConfig): ScriptCommand? = override(state.setupScriptOverride) ?: config.setup
 
-    fun teardownCommand(config: WranglerConfig): ScriptCommand? =
-        state.teardownScriptOverride?.takeIf { it.isNotBlank() }?.let { ScriptCommand(listOf(it)) } ?: config.teardown
+    fun teardownCommand(config: WranglerConfig): ScriptCommand? = override(state.teardownScriptOverride) ?: config.teardown
+
+    /** A personal script override is a command line (e.g. `npm run setup`), split like a shell would. */
+    private fun override(line: String?): ScriptCommand? =
+        line?.takeIf { it.isNotBlank() }?.let { com.intellij.util.execution.ParametersListUtil.parse(it) }?.takeIf { it.isNotEmpty() }?.let(::ScriptCommand)
 
     fun taskDir(taskId: String): Path = ctx.dataDir.resolve(taskId)
 
@@ -113,7 +126,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
     suspend fun createTask(req: CreateTaskRequest): TaskRecord {
         val repo = requireNotNull(repoRoot()) { "Project is not a git repository" }
         val isMain = req.worktreePath == null
-        if (isMain) check(_model.value.mainCheckoutHolder == null) { "Another task is using the main checkout" }
+        if (isMain) check(_model.value.mainCheckoutHolder == null) { "Another task is using the main checkout" }   // re-checked when added
 
         val existing = req.existingWorktree
         if (existing != null) {
@@ -122,19 +135,23 @@ class TaskService internal constructor(private val ctx: RepoContext) {
                 ?: throw IllegalStateException("${existing.path} is no longer an unmanaged worktree of this repository.")
             check(!current.prunable) { "${existing.path} is missing on disk (git reports it as prunable)." }
         } else if (isMain) {
-            if (req.createBranch) GitCli().run(repo, "switch", "-c", req.branch).orThrow()
+            if (req.createBranch) ops.switchToNewBranch(repo, req.branch)
         } else {
             ops.fetchBaseIfRemote(repo, req.baseBranch)
             if (!ops.hasCommits(repo))
                 throw IllegalStateException("This repository has no commits yet, so there is nothing to branch from. Make a first commit, then try again.")
-            val startPoint = if (req.createBranch) req.baseBranch else req.branch
+            // "Use existing branch" for one that exists only on a remote: a local branch tracking it.
+            val remote = if (req.createBranch || ops.hasLocalBranch(repo, req.branch)) null
+                else ops.remoteBranches(repo).firstOrNull { it.substringAfter('/') == req.branch }
+            val startPoint = remote ?: if (req.createBranch) req.baseBranch else req.branch
             if (!ops.resolvesToCommit(repo, startPoint))
                 throw IllegalStateException(
                     if (req.createBranch) "Base branch “${req.baseBranch}” doesn't exist. Choose another base under Options."
                     else "Branch “${req.branch}” doesn't exist."
                 )
             Files.createDirectories(req.worktreePath.parent)
-            ops.addWorktree(repo, req.worktreePath, req.branch, req.baseBranch, req.createBranch)
+            if (remote != null) ops.addWorktree(repo, req.worktreePath, req.branch, remote, createBranch = true, track = true)
+            else ops.addWorktree(repo, req.worktreePath, req.branch, req.baseBranch, req.createBranch)
             LocalFileSystem.getInstance().refreshAndFindFileByNioFile(req.worktreePath.parent)
         }
 
@@ -153,11 +170,13 @@ class TaskService internal constructor(private val ctx: RepoContext) {
             adopted = existing != null
             lastUpdated = System.currentTimeMillis()
             lastRead = lastUpdated
-            taskNumber = if (isMain) 0 else TaskNumbers.next(state.tasks.filter { !it.mainCheckout }.map { it.taskNumber })
             // Adopted worktrees never ran setup under Wrangler, so teardown won't run for them either (§3.7).
             setup = if (isMain) SetupState.SKIPPED else SetupState.NONE
         }
         mutate {
+            if (isMain) check(state.tasks.none { it.mainCheckout && !it.archived }) { "Another task is using the main checkout" }
+            if (existing != null) check(!tracks(existing.path)) { "${existing.path} is already a task." }
+            if (!isMain) task.taskNumber = nextTaskNumber()
             state.tasks += task
             state.lastFolderId = req.folderId
             if (req.agentId != null) state.lastAgentId = req.agentId
@@ -173,8 +192,24 @@ class TaskService internal constructor(private val ctx: RepoContext) {
         }
     }
 
+    /** Marks setup as running unless it already is; false if it is (one setup per worktree at a time). */
+    fun claimSetup(id: String): Boolean {
+        var claimed = false
+        mutate {
+            // Not while the task is being removed: the script would run in a worktree being deleted.
+            if (id in removing) return@mutate
+            state.tasks.firstOrNull { it.id == id && it.setup != SetupState.RUNNING }?.let {
+                it.setup = SetupState.RUNNING
+                it.lastUpdated = System.currentTimeMillis()
+                claimed = true
+            }
+        }
+        return claimed
+    }
+
+    /** Ignored for a task that's gone (a late update after its removal). */
     fun setAgentStatus(taskId: String, status: AgentStatus) {
-        _model.update { it.copy(agents = it.agents + (taskId to status)) }
+        _model.update { if (it.task(taskId) == null) it else it.copy(agents = it.agents + (taskId to status)) }
     }
 
     /** Opening/focusing a task's chat marks it read ("Done, unread" → "Idle"). */
@@ -182,11 +217,33 @@ class TaskService internal constructor(private val ctx: RepoContext) {
 
     fun rename(id: String, newName: String) = updateTask(id) { name = newName.trim() }
 
-    fun setArchived(id: String, archived: Boolean) = updateTask(id) {
-        this.archived = archived
+    /** Unarchiving a main-checkout task fails while another task holds the main checkout (DESIGN §3.8). */
+    fun setArchived(id: String, archived: Boolean) = mutate {
+        val task = state.tasks.firstOrNull { it.id == id } ?: return@mutate
+        if (!archived && task.mainCheckout)
+            check(state.tasks.none { it.id != id && it.mainCheckout && !it.archived }) { "Another task is using the main checkout." }
+        task.archived = archived
+        task.lastUpdated = System.currentTimeMillis()
     }
 
-    fun forgetTask(id: String) = mutate { state.tasks.removeAll { it.id == id } }
+    fun forgetTask(id: String) {
+        mutate { state.tasks.removeAll { it.id == id } }
+        _model.update { it.copy(agents = it.agents - id) }
+    }
+
+    /** Tasks being removed: no agent starts or takes a prompt in them meanwhile ([beginRemoval] … [endRemoval]). */
+    private val removing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** False when the task is already being removed. */
+    fun beginRemoval(id: String): Boolean = synchronized(state) { removing.add(id) }
+
+    /**
+     * Read under the lock [claimSetup] holds: after [beginRemoval], either this sees setup running, or setup can't
+     * start. The published model may lag behind by a moment.
+     */
+    fun isSetupRunning(id: String): Boolean = synchronized(state) { state.tasks.firstOrNull { it.id == id }?.setup == SetupState.RUNNING }
+    fun endRemoval(id: String) { removing.remove(id) }
+    fun isRemoving(id: String): Boolean = id in removing
 
     /** Adopts a worktree created outside Wrangler (DESIGN §3.4). Never moves it. */
     suspend fun adopt(wt: WorktreeInfo): TaskRecord {
@@ -203,9 +260,11 @@ class TaskService internal constructor(private val ctx: RepoContext) {
             adopted = true
             lastUpdated = System.currentTimeMillis()
             lastRead = lastUpdated
-            taskNumber = TaskNumbers.next(state.tasks.filter { !it.mainCheckout }.map { it.taskNumber })
         }
-        mutate { state.tasks += task }
+        mutate {
+            check(!tracks(wt.path)) { "${wt.path} is already a task." }
+            task.taskNumber = nextTaskNumber(); state.tasks += task
+        }
         refreshGit()
         return task
     }
@@ -246,6 +305,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
 
     private val refreshTicks = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val refreshing = AtomicBoolean(false)
+    private val refreshLock = Mutex()
 
     /** Asks for a (debounced) git refresh; called on VCS events from any window of the repository. */
     fun requestRefresh() { refreshTicks.tryEmit(Unit) }
@@ -254,7 +314,12 @@ class TaskService internal constructor(private val ctx: RepoContext) {
     @OptIn(FlowPreview::class)
     fun startRefreshing() {
         if (!refreshing.compareAndSet(false, true)) return
-        scope.launch { refreshTicks.debounce(500.milliseconds).collect { refreshGit() } }
+        scope.launch {
+            refreshTicks.debounce(500.milliseconds).collect {
+                // One failed refresh (a git oddity, out of file handles) mustn't stop the ones after it.
+                try { refreshGit() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { LOG.warn("Git refresh failed", e) }
+            }
+        }
         scope.launch {
             while (true) {
                 requestRefresh()
@@ -263,13 +328,14 @@ class TaskService internal constructor(private val ctx: RepoContext) {
         }
     }
 
-    suspend fun refreshGit() {
+    /** One refresh at a time, so an older refresh can't publish over a newer one. */
+    suspend fun refreshGit(): Unit = refreshLock.withLock {
         val repo = repoRoot() ?: return
         val worktrees = runCatching { ops.listWorktrees(repo) }.getOrElse {
             LOG.warn("git worktree list failed", it); return
         }
         val byPath = worktrees.associateBy { normalize(it.path) }
-        val tasks = synchronized(this) { state.tasks.map { it.copy() } }
+        val tasks = synchronized(state) { state.tasks.map { it.copy() } }
         val gitInfo = mutableMapOf<String, TaskGitInfo>()
         for (task in tasks.filter { !it.archived }) {
             val warnings = mutableListOf<String>()
@@ -282,7 +348,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
                 }
                 if (wt?.locked == true) warnings += "Worktree is locked" + (wt.lockedReason?.let { ": $it" } ?: "")
                 if (wt?.prunable == true) warnings += "Worktree is prunable"
-                if (wt != null && wt.branch != task.branch) {
+                if (wt != null && wt.branch.orEmpty() != task.branch) {
                     warnings += if (wt.branch == null) "HEAD is detached (expected ${task.branch})"
                     else "Branch changed: ${task.branch} → ${wt.branch}"
                 }
@@ -301,7 +367,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
 
     /** Worktrees of [repo] that no task (archived included) tracks, excluding the main checkout. Fresh from git. */
     suspend fun unmanagedWorktrees(repo: Path): List<WorktreeInfo> =
-        unmanaged(repo, ops.listWorktrees(repo), synchronized(this) { state.tasks.map { it.copy() } })
+        unmanaged(repo, ops.listWorktrees(repo), synchronized(state) { state.tasks.map { it.copy() } })
 
     private fun unmanaged(repo: Path, worktrees: List<WorktreeInfo>, tasks: List<TaskRecord>): List<WorktreeInfo> {
         val tracked = tasks.map { normalize(it.worktreePath) }.toSet()
@@ -310,6 +376,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
     }
 
     /** Merges [other]'s tasks into this repository's state (see [WranglerState.mergeFrom]). Returns true if any were added. */
+    @org.jetbrains.annotations.TestOnly
     fun importTasks(other: WranglerState): Boolean {
         var added = 0
         mutate { added = state.mergeFrom(other) }
@@ -318,18 +385,22 @@ class TaskService internal constructor(private val ctx: RepoContext) {
 
     // ---- Internals -----------------------------------------------------------------------
 
+    /** Call with the state lock held. */
+    private fun tracks(path: String) = state.tasks.any { normalize(it.worktreePath) == normalize(path) }
+
+    /** Call with the state lock held. */
+    private fun nextTaskNumber() = TaskNumbers.next(state.tasks.filter { !it.mainCheckout }.map { it.taskNumber })
+
     private fun mutate(block: () -> Unit) {
-        synchronized(this) { block() }
+        synchronized(state) { block() }
         publish()
     }
 
-    private fun publish() {
-        val snapshot = synchronized(this) {
-            state.tasks.map { it.copy() } to state.folders.map { f ->
-                FolderRecord().also { it.id = f.id; it.name = f.name; it.expanded = f.expanded }
-            }
-        }
-        _model.update { it.copy(tasks = snapshot.first, folders = snapshot.second) }
+    /** Under the lock, so an older snapshot can't be published over a newer one. */
+    private fun publish() = synchronized(state) {
+        val tasks = state.tasks.map { it.copy() }
+        val folders = state.folders.map { it.copy() }
+        _model.update { it.copy(tasks = tasks, folders = folders) }
     }
 
     private fun normalize(p: String): String = RepoLocator.norm(p)
