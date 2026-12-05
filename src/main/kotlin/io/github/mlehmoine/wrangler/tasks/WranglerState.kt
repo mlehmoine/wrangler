@@ -28,6 +28,17 @@ class WranglerState {
     @XCollection(style = XCollection.Style.v2)
     var approvedScripts: MutableSet<String> = mutableSetOf()
 
+    /** A deep copy, for saving while tasks keep changing. Call with this state's lock held. */
+    fun copy(): WranglerState = WranglerState().also {
+        it.tasks = tasks.mapTo(mutableListOf()) { t -> t.copy() }
+        it.folders = folders.mapTo(mutableListOf()) { f -> f.copy() }
+        it.lastFolderId = lastFolderId; it.lastAgentId = lastAgentId
+        it.branchTemplateOverride = branchTemplateOverride; it.userTokenOverride = userTokenOverride
+        it.baseBranchOverride = baseBranchOverride; it.setupScriptOverride = setupScriptOverride
+        it.teardownScriptOverride = teardownScriptOverride; it.includeTicketInPrompt = includeTicketInPrompt
+        it.approvedScripts = approvedScripts.toMutableSet()
+    }
+
     /**
      * Merges tasks and preferences from [other] (an import from Fart): tasks and folders whose ids are already here
      * win, and settings fill in only what's unset. Returns the number of tasks added.
@@ -37,7 +48,7 @@ class WranglerState {
         val added = other.tasks.filter { it.id !in ids }.map { it.copy() }
         tasks += added
         val folderIds = folders.map { it.id }.toSet()
-        folders += other.folders.filter { it.id !in folderIds }
+        folders += other.folders.filter { it.id !in folderIds }.map { it.copy() }
         if (lastFolderId == null) lastFolderId = other.lastFolderId
         if (lastAgentId == null) lastAgentId = other.lastAgentId
         if (branchTemplateOverride == null) branchTemplateOverride = other.branchTemplateOverride
@@ -99,4 +110,6 @@ class FolderRecord {
     var id: String = ""
     var name: String = ""
     var expanded: Boolean = true
+
+    fun copy(): FolderRecord = FolderRecord().also { it.id = id; it.name = name; it.expanded = expanded }
 }

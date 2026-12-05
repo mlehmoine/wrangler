@@ -8,6 +8,7 @@ import io.github.mlehmoine.wrangler.ui.chat.ChatItem
 import io.github.mlehmoine.wrangler.ui.chat.ChatReducer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import kotlinx.coroutines.cancel
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -66,5 +67,94 @@ class AgentsTest {
         val chat = ChatReducer().applyAll(listOf(apiKey))
         assertNotNull(chat.items.filterIsInstance<ChatItem.SystemNote>().singleOrNull { it.error })
         assertEquals(apiKey, chat.account)
+    }
+
+    @Test fun terminalSignInLineQuotesAndDropsBadNames() {
+        val request = io.github.mlehmoine.wrangler.agents.SignInRequest("Agent", emptyList(), listOf("/opt/my agent", "--acp"),
+            env = mapOf("OPENAI_API_KEY" to "sk-secret", "GITHUB_TOKEN" to "t", "HTTPS_PROXY" to "http://u:pw@p", "HOME_DIR" to "/h"))
+        val method = io.github.mlehmoine.wrangler.agents.AuthMethod(
+            "login", "Log in", type = "terminal", args = listOf("--login", "it's"),
+            env = mapOf("MODE" to "a b", "X=1; rm -rf ~; Y" to "v"),
+        )
+        assertEquals("HOME_DIR=/h MODE='a b' '/opt/my agent' --acp --login 'it'\\''s'",
+            io.github.mlehmoine.wrangler.ui.AgentSignIn.commandLine(request, method, windows = false))
+        assertEquals("\$env:HOME_DIR='/h'; \$env:MODE='a b'; & '/opt/my agent' '--acp' '--login' 'it''s'",
+            io.github.mlehmoine.wrangler.ui.AgentSignIn.commandLine(request, method, windows = true))
+    }
+
+    @Test fun eventLogKeepsAgentSessionIdsInsideItsDirectory() {
+        val dir = java.nio.file.Files.createTempDirectory("wrangler-log")
+        val log = EventLog(dir)
+        for (id in listOf("../../evil", "a/b", "..", "C:\\x")) {
+            assertEquals(dir, log.file(id).parent, id)
+        }
+        assertEquals("abc-123.jsonl", log.file("abc-123").fileName.toString())
+    }
+
+    @Test fun requestsAfterTheAgentHasGoneFailInsteadOfWaiting() = kotlinx.coroutines.runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+        try {
+            val rpc = io.github.mlehmoine.wrangler.agents.acp.JsonRpcConnection(
+                java.io.ByteArrayInputStream(ByteArray(0)), java.io.ByteArrayOutputStream(), scope,
+                onRequest = { _, _ -> kotlinx.serialization.json.JsonNull }, onNotification = { _, _ -> },
+            )
+            rpc.start()
+            kotlinx.coroutines.delay(200)   // the reader sees end of input and closes
+            val e = kotlin.test.assertFailsWith<io.github.mlehmoine.wrangler.agents.acp.RpcException> {
+                kotlinx.coroutines.withTimeout(5_000) { rpc.request("session/prompt", kotlinx.serialization.json.JsonObject(emptyMap())) }
+            }
+            assertEquals(io.github.mlehmoine.wrangler.agents.acp.JsonRpcConnection.CONNECTION_CLOSED, e.code)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun eventTimesSurviveTheLogEvenWhenWrittenAtOnce() {
+        val dir = java.nio.file.Files.createTempDirectory("wrangler-log")
+        val log = EventLog(dir.resolve("t_1"), legacyDir = dir)
+        val started = AgentEvent.ToolCallStarted("c1", "read", "Read file")   // t = now, logged in the same millisecond
+        log.append("s1", listOf(started))
+        Thread.sleep(5)
+        assertEquals(started.t, log.read("s1").single().t)
+    }
+
+    @Test fun logsArePerTaskAndOldSharedLogsStillRead() {
+        val dir = java.nio.file.Files.createTempDirectory("wrangler-log")
+        EventLog(dir).append("old", listOf(AgentEvent.UserMessage("before", t = 1)))
+        val a = EventLog(dir.resolve("t_a"), legacyDir = dir)
+        val b = EventLog(dir.resolve("t_b"), legacyDir = dir)
+        a.append("1", listOf(AgentEvent.UserMessage("from a", t = 2)))
+        b.append("1", listOf(AgentEvent.UserMessage("from b", t = 3)))
+        assertEquals(listOf("from a"), a.read("1").map { (it as AgentEvent.UserMessage).text })
+        assertEquals(listOf("from b"), b.read("1").map { (it as AgentEvent.UserMessage).text })
+        assertEquals(listOf("before"), a.read("old").map { (it as AgentEvent.UserMessage).text })
+        // Resuming that old session appends to it: its history comes along.
+        a.append("old", listOf(AgentEvent.UserMessage("after", t = 4)))
+        assertEquals(listOf("before", "after"), a.read("old").map { (it as AgentEvent.UserMessage).text })
+    }
+
+    @Test fun anEndedSessionLeavesNoLiveQuestionsOrRunningTools() {
+        val state = ChatReducer().applyAll(listOf(
+            AgentEvent.SessionStarted("s1", "a"),
+            AgentEvent.TurnStarted(),
+            AgentEvent.ToolCallStarted("c1", "execute", "npm test", io.github.mlehmoine.wrangler.agents.ToolStatus.IN_PROGRESS),
+            AgentEvent.PermissionRequested("p1", "c1", "Run npm test?", "execute", emptyList()),
+            AgentEvent.SessionEnded(io.github.mlehmoine.wrangler.agents.EndReason.STOPPED),
+        ))
+        assertTrue(state.pendingPermissions.isEmpty())
+        assertTrue(state.items.filterIsInstance<ChatItem.ToolCard>().all { it.status.finished })
+        // A session cut off without an end event (the IDE was killed) is closed by the next one.
+        val crashed = ChatReducer().applyAll(listOf(
+            AgentEvent.SessionStarted("s1", "a"),
+            AgentEvent.PermissionRequested("p1", null, "Run it?", "execute", emptyList()),
+            AgentEvent.SessionStarted("s2", "a"),
+        ))
+        assertTrue(crashed.pendingPermissions.isEmpty())
+        // A new session may reuse the agent's ids: its tool gets its own card.
+        val next = ChatReducer().applyAll(listOf(
+            AgentEvent.SessionStarted("s1", "a"), AgentEvent.ToolCallStarted("1", "read", "First"),
+            AgentEvent.SessionStarted("s2", "a"), AgentEvent.ToolCallStarted("1", "read", "Second"),
+        ))
+        assertEquals(listOf("First", "Second"), next.items.filterIsInstance<ChatItem.ToolCard>().map { it.title })
     }
 }

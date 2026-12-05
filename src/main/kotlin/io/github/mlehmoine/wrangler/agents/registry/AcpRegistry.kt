@@ -38,8 +38,12 @@ class AcpRegistry {
         if (agents.isEmpty()) error("The ACP Registry returned no agents")
         Files.createDirectories(cacheFile.parent)
         val tmp = Files.createTempFile(cacheFile.parent, "acp-registry", ".json")
-        Files.writeString(tmp, text)
-        Files.move(tmp, cacheFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        try {
+            Files.writeString(tmp, text)
+            Files.move(tmp, cacheFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            Files.deleteIfExists(tmp)
+        }
         cached = null
         return read()
     }

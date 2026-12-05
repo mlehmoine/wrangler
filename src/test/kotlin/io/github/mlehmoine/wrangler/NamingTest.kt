@@ -33,6 +33,10 @@ class NamingTest {
         assertEquals("ENG-7", bare.id)
         assertEquals("", bare.title)
         assertNull(LinearTicketResolver().resolve("Fix login redirect"))
+        // Encoded characters stay encoded in the URL handed on to the agent and scripts, and never reach the title raw.
+        val odd = LinearTicketResolver().resolve("https://linear.app/acme/issue/ENG-9/fix%0Alogin")!!
+        assertEquals("https://linear.app/acme/issue/ENG-9/fix%0Alogin", odd.url)
+        assertEquals("Fixlogin", odd.title)
         assertNull(LinearTicketResolver().resolve("https://example.com/acme/issue/ENG-1/x"))
     }
 

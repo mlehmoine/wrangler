@@ -76,11 +76,13 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     /** Effort (thinking) level; the levels depend on the model, and the menu hides when the model has none. */
     private val effortCombo = ComboBox<SessionModel>().apply {
         // Closed, it reads "Effort: High"; the open list shows just the level names.
-        renderer = com.intellij.ui.SimpleListCellRenderer.create { label, value, index ->
-            label.text = when {
-                value == null -> ""
-                index == -1 -> "Effort: ${value.name}"
-                else -> value.name
+        renderer = object : com.intellij.ui.SimpleListCellRenderer<SessionModel>() {
+            override fun customize(list: javax.swing.JList<out SessionModel>, value: SessionModel?, index: Int, selected: Boolean, hasFocus: Boolean) {
+                text = when {
+                    value == null -> ""
+                    index == -1 -> "Effort: ${value.name}"
+                    else -> value.name
+                }
             }
         }
     }
@@ -273,12 +275,13 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         lastSession = s.session
         updateModes(s)
         agentCombo.isEnabled = !s.session.running
+        // The label comes from the agent: escaped, so it can't be HTML.
         accountLabel.text = s.account?.let { a ->
-            when {
+            io.github.mlehmoine.wrangler.ui.Html.plain(when {
                 !a.authenticated -> "Not logged in"
                 a.subscription -> a.label
                 else -> "${a.label} (${a.kind}, not a subscription)"
-            }
+            })
         } ?: ""
         accountLabel.foreground = if (s.account?.let { it.subscription && it.authenticated } == false) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getContextHelpForeground()
         accountLabel.toolTipText = s.account?.let { if (it.subscription) "Using your Claude subscription login" else "Not using a Claude subscription: usage may be billed to an API key" }
@@ -314,11 +317,11 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     }
 
     /** File paths in messages and tool cards open in the task's worktree (DESIGN §6.2). */
-    private fun openPath(path: String, line: Int?) {
+    private fun openPath(path: String) {
         val t = task() ?: return
-        val p = Path.of(path).let { if (it.isAbsolute) it else Path.of(t.worktreePath).resolve(it) }
+        val p = runCatching { Path.of(t.worktreePath).resolve(path) }.getOrNull() ?: return   // absolute paths stay as they are
         val vf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(p) ?: return
-        OpenFileDescriptor(project, vf, (line ?: 1) - 1, 0).navigate(true)
+        OpenFileDescriptor(project, vf).navigate(true)
     }
 
     private fun button(text: String, icon: javax.swing.Icon, onClick: () -> Unit) = JButton(icon).apply {

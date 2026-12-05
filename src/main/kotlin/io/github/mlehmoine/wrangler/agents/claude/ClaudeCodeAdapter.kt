@@ -1,14 +1,9 @@
 package io.github.mlehmoine.wrangler.agents.claude
 
 import com.intellij.util.EnvironmentUtil
-import io.github.mlehmoine.wrangler.agents.AgentAdapter
-import io.github.mlehmoine.wrangler.agents.AgentSession
 import io.github.mlehmoine.wrangler.agents.Availability
-import io.github.mlehmoine.wrangler.agents.SessionSpec
+import io.github.mlehmoine.wrangler.agents.CommandAgent
 import io.github.mlehmoine.wrangler.agents.acp.AcpCommand
-import io.github.mlehmoine.wrangler.agents.acp.AcpSession
-import kotlinx.coroutines.CoroutineScope
-import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -16,7 +11,7 @@ import java.nio.file.Path
  * Claude Code over ACP via the `claude-agent-acp` adapter (DESIGN §4.2.1). Uses the user's existing
  * Claude Code login; Wrangler stores no credentials.
  */
-class ClaudeCodeAdapter : AgentAdapter {
+class ClaudeCodeAdapter : CommandAgent() {
     override val id = ID
     override val displayName = "Claude Code"
 
@@ -24,16 +19,8 @@ class ClaudeCodeAdapter : AgentAdapter {
         if (npx() != null) Availability.Available
         else Availability.Unavailable("Node.js (npx) was not found on your shell PATH. Install Node 18+ to run Claude Code over ACP.")
 
-    override suspend fun start(spec: SessionSpec, scope: CoroutineScope): AgentSession = launch(spec, scope, null)
-
-    override suspend fun resume(spec: SessionSpec, sessionId: String, scope: CoroutineScope): AgentSession = launch(spec, scope, sessionId)
-
-    private suspend fun launch(spec: SessionSpec, scope: CoroutineScope, resumeId: String?): AgentSession {
-        val npx = npx() ?: error((availability() as Availability.Unavailable).reason)
-        val cmd = AcpCommand(npx.toString(), listOf("-y", PACKAGE))
-        val env = shellEnv() + chromeEnv(chromeEnabled())
-        return AcpSession.launch(cmd, spec.workingDir, env, scope, spec.clientFileOps, resumeId, agentId = id)
-    }
+    override fun command(progress: (String) -> Unit): AcpCommand =
+        AcpCommand((npx() ?: error((availability() as Availability.Unavailable).reason)).toString(), listOf("-y", PACKAGE))
 
     companion object {
         const val ID = "claude-code"
@@ -71,12 +58,6 @@ class ClaudeCodeAdapter : AgentAdapter {
         /** The login-shell environment, so nvm/asdf/homebrew PATH entries work in a Dock-launched IDE. */
         fun shellEnv(): Map<String, String> = EnvironmentUtil.getEnvironmentMap()
 
-        fun npx(): Path? {
-            val path = shellEnv()["PATH"] ?: System.getenv("PATH") ?: return null
-            val names = if (System.getProperty("os.name").startsWith("Windows")) listOf("npx.cmd", "npx.exe") else listOf("npx")
-            return path.split(File.pathSeparator).asSequence()
-                .flatMap { dir -> names.asSequence().map { Path.of(dir, it) } }
-                .firstOrNull { Files.isExecutable(it) }
-        }
+        fun npx(): Path? = CommandAgent.resolve("npx")
     }
 }

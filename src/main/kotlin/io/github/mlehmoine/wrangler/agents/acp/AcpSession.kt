@@ -5,7 +5,7 @@ import io.github.mlehmoine.wrangler.agents.AgentSession
 import io.github.mlehmoine.wrangler.agents.ClientFileOps
 import io.github.mlehmoine.wrangler.agents.EndReason
 import io.github.mlehmoine.wrangler.agents.acp.AcpUpdates.str
-import io.github.mlehmoine.wrangler.setup.ScriptRunner
+import io.github.mlehmoine.wrangler.util.Processes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +59,7 @@ class AcpSession private constructor(
     private val stderrTail = ArrayDeque<String>()
     @Volatile private var stopping = false
     @Volatile private var suppressUpdates = false
-    @Volatile private var ended = false
+    private val ended = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun emit(e: AgentEvent) { channel.trySend(e) }
 
@@ -121,8 +121,12 @@ class AcpSession private constructor(
                 put("prompt", buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", text) }) })
             }) as? JsonObject
             emit(AgentEvent.TurnEnded(result?.str("stopReason") ?: "end_turn"))
-        } catch (e: RpcException) {
-            if (!ended) emit(AgentEvent.Error(e.message ?: "Prompt failed"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            emit(AgentEvent.TurnEnded("cancelled"))
+            throw e
+        } catch (e: Exception) {
+            // A prompt cut off by Stop isn't an error worth showing.
+            if (!ended.get() && !stopping) emit(AgentEvent.Error(e.message ?: "Prompt failed"))
             emit(AgentEvent.TurnEnded("error"))
         }
     }
@@ -178,19 +182,21 @@ class AcpSession private constructor(
         permissions.keys.toList().forEach { answerPermission(it, null) }
         rpc.close()
         if (process != null) withContext(Dispatchers.IO) {
-            if (!process.waitFor(3, TimeUnit.SECONDS)) ScriptRunner.killTree(process)
+            if (!process.waitFor(3, TimeUnit.SECONDS)) Processes.killTree(process)
         }
         end(AgentEvent.SessionEnded(EndReason.STOPPED))
     }
 
+    /** Once only: the process can exit by itself while the user presses Stop. */
     private fun end(e: AgentEvent.SessionEnded) {
-        if (ended) return
-        ended = true
+        if (!ended.compareAndSet(false, true)) return
         emit(e)
         channel.close()
     }
 
     private fun onClosed() {
+        // Questions the agent asked can't be answered any more: release the coroutines waiting on them.
+        permissions.keys.toList().forEach { permissions.remove(it)?.complete(null) }
         if (stopping) return
         scope.launch(Dispatchers.IO) {
             val code = process?.let { runInterruptible { it.waitFor() } }
@@ -291,21 +297,45 @@ class AcpSession private constructor(
             fileOps: ClientFileOps?,
             resumeId: String? = null,
             agentId: String,
-            onStderr: (String) -> Unit = {},
             agentName: String = agentId,
             signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)? = null,
+        ): AcpSession {
+            var started: Process? = null
+            try {
+                return launchIn(cmd, cwd, environment, scope, fileOps, resumeId, agentId, agentName, signIn) { started = it }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Cancelled just as the session opened: withContext drops the result, so stop the process here.
+                started?.let(Processes::killTree)
+                throw e
+            }
+        }
+
+        private suspend fun launchIn(
+            cmd: AcpCommand, cwd: Path, environment: Map<String, String>, scope: CoroutineScope, fileOps: ClientFileOps?,
+            resumeId: String?, agentId: String, agentName: String,
+            signIn: (suspend (io.github.mlehmoine.wrangler.agents.SignInRequest) -> io.github.mlehmoine.wrangler.agents.AuthMethod?)?,
+            onStarted: (Process) -> Unit,
         ): AcpSession = withContext(Dispatchers.IO) {
             val process = ProcessBuilder(listOf(cmd.command) + cmd.args)
                 .directory(cwd.toFile())
                 .also { it.environment().putAll(environment); it.environment().putAll(cmd.env) }
                 .start()
+            onStarted(process)
             val session = AcpSession(process, scope, fileOps, cwd, agentId, agentName, signIn, cmd)
             // Project closed / plugin unloaded: never leave agent processes behind.
-            scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { if (process.isAlive) ScriptRunner.killTree(process) }
+            val onScopeEnd = scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion {
+                // Ask everything to stop right here (the IDE may be exiting); only the wait and the force-kill go to
+                // the background, so the thread closing the window doesn't block.
+                if (process.isAlive) {
+                    process.toHandle().descendants().forEach { it.destroy() }
+                    process.destroy()
+                    com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { Processes.killTree(process) }
+                }
+            }
+            process.onExit().thenRun { onScopeEnd?.dispose() }
             scope.launch(Dispatchers.IO) {
                 process.errorStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        onStderr(line)
                         synchronized(session.stderrTail) {
                             session.stderrTail.addLast(line)
                             while (session.stderrTail.size > 20) session.stderrTail.removeFirst()
@@ -316,7 +346,7 @@ class AcpSession private constructor(
             try {
                 session.open(process.inputStream, process.outputStream, resumeId)
             } catch (e: Exception) {
-                ScriptRunner.killTree(process)
+                Processes.killTree(process)
                 throw e
             }
             session

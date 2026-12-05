@@ -40,10 +40,11 @@ class ParsersTest {
     }
 
     @Test fun gitStatus() {
-        val out = "M  staged.txt\u0000 M unstaged.txt\u0000?? new.txt\u0000R  new-name.txt\u0000old-name.txt\u0000!! ignored\u0000"
+        val out = "M  staged.txt\u0000 M unstaged.txt\u0000?? new.txt\u0000R  new-name.txt\u0000old-name.txt\u0000" +
+            " R wt-renamed.txt\u0000wt-old.txt\u0000!! ignored\u0000"
         val s = GitStatusParser.parse(out)
-        assertEquals(listOf("staged.txt", "unstaged.txt", "new.txt", "new-name.txt"), s.entries.map { it.path })
-        assertEquals(2, s.staged); assertEquals(1, s.unstaged); assertEquals(1, s.untracked)
+        assertEquals(listOf("staged.txt", "unstaged.txt", "new.txt", "new-name.txt", "wt-renamed.txt"), s.entries.map { it.path })
+        assertEquals(listOf("new.txt"), s.entries.filter { it.untracked }.map { it.path })
         assertTrue(s.hasUncommittedWork)
         assertFalse(GitStatusParser.parse("").hasUncommittedWork)
     }

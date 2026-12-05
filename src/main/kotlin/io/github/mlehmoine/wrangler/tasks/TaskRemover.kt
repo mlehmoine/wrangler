@@ -28,7 +28,8 @@ class TaskRemover(
 
     sealed interface Result {
         data object Removed : Result
-        data class TeardownFailed(val exitCode: Int?) : Result
+        /** [reason] completes “The project's teardown script …”, e.g. “failed (exit 2)”. */
+        data class TeardownFailed(val reason: String) : Result
         data class GitRefused(val message: String, val files: List<StatusEntry>) : Result
         /** Worktree removed, but `git branch -d` refused (message from git). */
         data class BranchKept(val message: String) : Result
@@ -59,7 +60,7 @@ class TaskRemover(
      * Runs the removal. The caller must have obtained [Check.Clean] (or [Check.Missing]) first;
      * this re-checks so a race with the agent or the user can't lose work.
      *
-     * @param teardown runs the project teardown; returns null on success or the exit code on failure.
+     * @param teardown runs the project teardown; returns null on success, else why it didn't succeed (see [Result.TeardownFailed]).
      * @param discard the uncommitted files the user saw and agreed to throw away (paths from [Check.Dirty]).
      *   When set, the worktree is force-removed, but only if nothing outside that list has changed since;
      *   otherwise it's refused so the user can look at the new files first.
@@ -68,7 +69,7 @@ class TaskRemover(
         task: TaskRecord,
         deleteBranch: Boolean,
         discard: Set<String>? = null,
-        teardown: (suspend () -> Int?)?,
+        teardown: (suspend () -> String?)?,
     ): Result {
         if (task.mainCheckout) return Result.Removed
         val wt = Path.of(task.worktreePath)
@@ -81,7 +82,7 @@ class TaskRemover(
             }
             if (teardown != null) {
                 val failure = teardown()
-                if (failure != null) return Result.TeardownFailed(failure.takeIf { it >= 0 })
+                if (failure != null) return Result.TeardownFailed(failure)
             }
             val removed = if (discard != null) ops.forceRemoveWorktree(repo, wt) else ops.removeWorktree(repo, wt)
             if (!removed.ok) {

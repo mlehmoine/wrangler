@@ -1,5 +1,7 @@
 package io.github.mlehmoine.wrangler.agents.acp
 
+import io.github.mlehmoine.wrangler.agents.JsonFields.stringList
+import io.github.mlehmoine.wrangler.agents.JsonFields.stringMap
 import io.github.mlehmoine.wrangler.agents.AgentEvent
 import io.github.mlehmoine.wrangler.agents.FileDiff
 import io.github.mlehmoine.wrangler.agents.PermissionOption
@@ -209,8 +211,8 @@ object AcpUpdates {
                 name = o.str("name") ?: id,
                 description = o.str("description"),
                 type = o.str("type") ?: "agent",
-                args = (o["args"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-                env = (o["env"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.content?.let { k to it } }?.toMap().orEmpty(),
+                args = o.stringList("args"),
+                env = o.stringMap("env"),
                 vars = (o["vars"] as? JsonArray)?.mapNotNull { v ->
                     (v as? JsonPrimitive)?.content ?: ((v as? JsonObject)?.get("name") as? JsonPrimitive)?.content
                 }.orEmpty(),

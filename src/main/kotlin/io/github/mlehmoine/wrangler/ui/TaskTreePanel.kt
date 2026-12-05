@@ -56,8 +56,9 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
             val path = getPathForLocation(event.x, event.y) ?: return null
             return when (val item = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
                 is TreeItem.Task -> TaskTooltip.html(item.task, wranglerModel)
-                is TreeItem.UnmanagedWorktree -> "${item.worktree.path}<br>Created outside Wrangler — right-click to adopt"
-                is TreeItem.Detail -> item.line.text
+                is TreeItem.UnmanagedWorktree -> "<html>${Html.escape(item.worktree.path)}<br>Created outside Wrangler — right-click to adopt</html>"
+                // Detail lines quote the agent (its current tool call, its last reply): never HTML.
+                is TreeItem.Detail -> Html.plain(item.line.text)
                 else -> null
             }
         }
@@ -273,6 +274,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
                 val folderId = when (val o = target?.userObject) {
                     is TreeItem.Folder -> o.folder.id
                     is TreeItem.Task -> o.task.folderId
+                    is TreeItem.Detail -> o.task.folderId   // a status line under a task: that task's folder
                     else -> null
                 }
                 service.moveTasksToFolder(ids, folderId)

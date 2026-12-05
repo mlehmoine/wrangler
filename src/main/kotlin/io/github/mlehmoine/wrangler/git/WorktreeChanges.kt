@@ -1,7 +1,6 @@
 package io.github.mlehmoine.wrangler.git
 
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 
 /** One changed file in a worktree, relative to its root. [oldPath] is set for renames. */
 data class FileChange(val kind: Kind, val path: String, val oldPath: String? = null) {
@@ -102,6 +101,5 @@ fun blobAt(worktree: Path, commit: String, path: String, executable: String = "g
         .start()
     process.outputStream.close()
     val bytes = process.inputStream.use { it.readBytes() }
-    if (!process.waitFor(30, TimeUnit.SECONDS)) { process.destroy(); return null }
-    return if (process.exitValue() == 0) bytes else null
+    return if (process.waitFor() == 0) bytes else null
 }

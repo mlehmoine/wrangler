@@ -124,6 +124,28 @@ class AgentRegistryTest {
         }
     }
 
+    @Test fun registryIdsAndVersionsStayInsideTheInstallRoot() {
+        val root = tmp.newFolder("agents").toPath()
+        val keep = Files.writeString(root.resolve("other-agent"), "keep")
+        val installer = AgentInstaller(root) { _, to -> Files.writeString(to, "#!/bin/sh\n") }
+        val exe = installer.ensure(RegistryAgent("..", "Dots", ".."), RegistryAgent.Binary("https://example.com/agent", "agent"))
+        assertTrue(exe.startsWith(root) && exe.parent.parent.parent == root, exe.toString())
+        assertTrue(Files.exists(keep))
+        assertEquals("_..", AgentInstaller.safe(".."))
+        assertEquals("a_b", AgentInstaller.safe("a/b"))
+    }
+
+    @Test fun refusesACommandThatLinksOutOfTheArchive() {
+        val src = tmp.newFolder("linksrc").toPath()
+        Files.createSymbolicLink(src.resolve("agent"), Path.of("/bin/sh"))
+        val tarball = tmp.root.toPath().resolve("link.tar.gz")
+        assertEquals(0, ProcessBuilder("tar", "-czf", tarball.toString(), "-C", src.toString(), "agent").inheritIO().start().waitFor())
+        val installer = AgentInstaller(tmp.newFolder("linkagents").toPath()) { _, to -> Files.copy(tarball, to) }
+        assertFailsWith<IllegalStateException> {
+            installer.ensure(RegistryAgent("l", "L", "1"), RegistryAgent.Binary("https://example.com/link.tar.gz", "agent"))
+        }
+    }
+
     @Test fun unpacksTarballs() {
         val src = tmp.newFolder("src").toPath()
         Files.writeString(Files.createDirectories(src.resolve("dist")).resolve("agent"), "#!/bin/sh\n")

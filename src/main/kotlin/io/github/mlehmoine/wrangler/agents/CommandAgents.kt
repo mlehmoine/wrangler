@@ -37,12 +37,16 @@ abstract class CommandAgent : AgentAdapter {
     companion object {
         /** [cmd] as an executable: an absolute path, or found on [path] (default: the login shell's PATH). */
         fun resolve(cmd: String, path: String? = null): Path? {
-            val p = Path.of(cmd)
+            val p = runCatching { Path.of(cmd) }.getOrNull() ?: return null
             if (p.isAbsolute) return p.takeIf { Files.isExecutable(it) }
             val dirs = path ?: ClaudeCodeAdapter.shellEnv()["PATH"] ?: System.getenv("PATH") ?: return null
-            val names = if (System.getProperty("os.name").startsWith("Windows")) listOf(cmd, "$cmd.cmd", "$cmd.exe") else listOf(cmd)
+            // On Windows a bare name means `.cmd`/`.exe`: Node ships an extensionless `npx` shell script beside `npx.cmd`
+            // that Windows can't start.
+            val names = if (!System.getProperty("os.name").startsWith("Windows")) listOf(cmd)
+                else if (cmd.substringAfterLast('/').substringAfterLast('\\').contains('.')) listOf(cmd)
+                else listOf("$cmd.cmd", "$cmd.exe")
             return dirs.split(File.pathSeparator).asSequence()
-                .flatMap { dir -> names.asSequence().map { Path.of(dir, it) } }
+                .flatMap { dir -> names.asSequence().mapNotNull { runCatching { Path.of(dir, it) }.getOrNull() } }
                 .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
         }
     }

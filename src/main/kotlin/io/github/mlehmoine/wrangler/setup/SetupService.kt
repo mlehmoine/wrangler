@@ -42,12 +42,13 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             if (explicit) notify(task, "Setup didn't run for “${task.name}”: Wrangler couldn't find its repository.")
             return false
         }
-        val command = tasks.setupCommand(tasks.config(repo)) ?: run {
+        val config = tasks.config(repo)
+        val command = tasks.setupCommand(config) ?: run {
             tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
             if (explicit) notify(task, "Setup didn't run for “${task.name}”: " + whyNoScript(repo))
             return true
         }
-        when (val permission = permission(command, task)) {
+        when (val permission = permission(command, task, repo, config)) {
             Permission.ALLOWED -> {}
             else -> {
                 tasks.updateTask(task.id, touch = false) { setup = SetupState.SKIPPED }
@@ -59,12 +60,18 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             }
         }
         tasks.updateTask(task.id) { setup = SetupState.RUNNING }
-        val result = run(task, command, ScriptContext.Event.SETUP, repo)
+        val result = try {
+            run(task, command, ScriptContext.Event.SETUP, repo)
+        } catch (e: Throwable) {
+            // Cancelled (the last window closed) or broken: never left "running".
+            tasks.updateTask(task.id) { setup = SetupState.FAILED }
+            throw e
+        }
         tasks.updateTask(task.id) {
             setup = if (result.success) SetupState.OK else SetupState.FAILED
             if (result.success) info = result.info.toMutableMap()
         }
-        if (!result.success) notify(task, "Setup failed for “${task.name}” (${describe(result)})." +
+        if (!result.success) notify(task, "Setup for “${task.name}” ${describe(result)}." +
             (missingScript(command, repo)?.let { " $it doesn't exist in the main checkout." } ?: "") +
             " Log: ${logFile(task, ScriptContext.Event.SETUP)}")
         else if (explicit) notify(task, "Setup finished for “${task.name}”." +
@@ -91,15 +98,20 @@ class SetupService internal constructor(private val ctx: RepoContext) {
 
     /**
      * Runs teardown if configured and if setup ever ran under Wrangler (DESIGN §3.7, adopted worktrees).
-     * Returns null on success / nothing to do, else the exit code (-1 for not run / timed out).
+     * Returns null on success / nothing to do, else why it didn't succeed (see [io.github.mlehmoine.wrangler.tasks.TaskRemover.Result.TeardownFailed]).
      */
-    suspend fun runTeardown(task: TaskRecord): Int? {
+    suspend fun runTeardown(task: TaskRecord): String? {
         if (task.mainCheckout || task.setup !in setOf(SetupState.OK, SetupState.FAILED)) return null
-        val repo = tasks.repoRoot() ?: return -1
-        val command = tasks.teardownCommand(tasks.config(repo)) ?: return null
-        if (!mayRun(command, task)) return -1
+        val repo = tasks.repoRoot() ?: return "didn't run: Wrangler couldn't find the repository"
+        val config = tasks.config(repo)
+        val command = tasks.teardownCommand(config) ?: return null
+        when (permission(command, task, repo, config)) {
+            Permission.ALLOWED -> {}
+            Permission.UNTRUSTED -> return "didn't run: the project isn't trusted"
+            Permission.DECLINED -> return "didn't run: you chose not to run it"
+        }
         val result = run(task, command, ScriptContext.Event.TEARDOWN, repo)
-        return if (result.success) null else (result.exitCode ?: -1)
+        return if (result.success) null else describe(result)
     }
 
     private suspend fun run(task: TaskRecord, command: ScriptCommand, event: ScriptContext.Event, repo: Path): ScriptResult {
@@ -117,61 +129,80 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             info = task.info,
             legacyNames = tasks.config(repo).legacy,
         )
-        Files.newBufferedWriter(log, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING).use { w ->
-            w.write("$ ${command.argv.joinToString(" ")}\n")
-            return try {
-                ScriptRunner(repo).run(command, ctx) { line -> synchronized(w) { w.write(line); w.newLine(); w.flush() } }
-                    .also { w.write("\n[exit ${it.exitCode}]\n") }
-            } catch (e: java.io.IOException) {
-                w.write("\nFailed to start: ${e.message}\n")
-                ScriptResult(null, emptyMap())
-            }
+        Files.writeString(log, "$ ${command.argv.joinToString(" ")}\n")
+        val result = try {
+            ScriptRunner(repo).run(command, ctx, log)
+        } catch (e: java.io.IOException) {
+            appendLog(log, "\nFailed to start: ${e.message}\n")
+            return ScriptResult(null, emptyMap())
         }
+        appendLog(log, "\n[exit ${result.exitCode}]\n")
+        return result
     }
+
+    private fun appendLog(log: Path, text: String) =
+        Files.writeString(log, text, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
 
     private enum class Permission { ALLOWED, UNTRUSTED, DECLINED }
 
-    private suspend fun mayRun(command: ScriptCommand, task: TaskRecord): Boolean = permission(command, task) == Permission.ALLOWED
-
-    /** Trusted project + explicit approval of this exact command (re-asked when it changes). */
-    private suspend fun permission(command: ScriptCommand, task: TaskRecord): Permission {
+    /**
+     * Trusted project + explicit approval of this exact command and, when it names a script file, of that file's
+     * current content: a `git pull` or a branch switch in the main checkout that changes the script asks again.
+     */
+    private suspend fun permission(command: ScriptCommand, task: TaskRecord, repo: Path, config: WranglerConfig): Permission {
         val project = ctx.projectFor(task.worktreePath) ?: return Permission.UNTRUSTED
         if (!TrustedProjects.isProjectTrusted(project)) return Permission.UNTRUSTED
-        val key = command.argv.joinToString("\u0000")
-        val state = tasks.settings()
-        if (key in state.approvedScripts) return Permission.ALLOWED
+        val key = approvalKey(command, repo, Path.of(task.worktreePath))
+        if (tasks.isScriptApproved(key)) return Permission.ALLOWED
+        val source = if (command == config.setup || command == config.teardown) "the repository (${config.fileName})" else "your Wrangler settings"
         val ok = withContext(Dispatchers.EDT) {
             Messages.showYesNoDialog(
                 project,
                 "This project asks Wrangler to run a worktree script:\n\n  ${command.argv.joinToString(" ")}\n\n" +
-                    "It comes from the repository (.wrangler.json) and will run with your permissions. Allow?",
+                    "It comes from $source and will run with your permissions. Allow?",
                 "Run Project Script?",
                 "Allow", "Don't Run", Messages.getWarningIcon(),
             ) == Messages.YES
         }
-        if (ok) state.approvedScripts += key
+        if (ok) tasks.approveScript(key)
         return if (ok) Permission.ALLOWED else Permission.DECLINED
     }
 
     /** The script's path when it names a file (not a bare command on PATH) that isn't there. */
     private fun missingScript(command: ScriptCommand, repo: Path): Path? {
         val exe = command.argv.first()
-        if (!exe.contains('/') && !exe.contains('\\')) return null
-        return repo.resolve(exe).normalize().takeIf { !Files.exists(it) }
+        if (!ScriptRunner.isPath(exe)) return null
+        return Path.of(ScriptRunner.resolveExecutable(repo, exe)).takeIf { !Files.exists(it) }
     }
 
-    private fun describe(r: ScriptResult) = when {
-        r.timedOut -> "timed out"
-        r.exitCode == null -> "could not start"
-        else -> "exit ${r.exitCode}"
-    }
+    private fun describe(r: ScriptResult) = if (r.exitCode == null) "could not start" else "failed (exit ${r.exitCode})"
 
     private fun notify(task: TaskRecord, text: String, type: NotificationType = NotificationType.WARNING) {
         NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
-            .createNotification(text, type).notify(ctx.projectFor(task.worktreePath))
+            // Notifications are HTML; task names can come from ticket titles.
+            .createNotification(com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(text), type).notify(ctx.projectFor(task.worktreePath))
     }
 
     companion object {
+        /**
+         * What an approval covers: the command line, plus the SHA-256 of every file it names, exactly as the run finds
+         * them: the command itself (`./setup.sh`) in the main checkout ([ScriptRunner] runs it from there), arguments
+         * (`bash scripts/setup.sh`) in the task's [worktree], the script's working directory, where the agent can edit
+         * them. A file a command reads by itself (`make setup` and its Makefile) isn't covered.
+         */
+        fun approvalKey(command: ScriptCommand, repo: Path, worktree: Path = repo): String {
+            val hashes = command.argv.mapIndexedNotNull { i, arg ->
+                if (arg.startsWith("-") || (i == 0 && !ScriptRunner.isPath(arg))) return@mapIndexedNotNull null
+                val base = if (i == 0) repo else worktree
+                val file = runCatching { base.resolve(arg).normalize() }.getOrNull()?.takeIf { Files.isRegularFile(it) }
+                    ?: return@mapIndexedNotNull null
+                val digest = runCatching { java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)) }.getOrNull()
+                    ?: return@mapIndexedNotNull null
+                "sha256($i):" + digest.joinToString("") { "%02x".format(it) }
+            }
+            return (command.argv + hashes).joinToString("\u0000")
+        }
+
         fun getInstance(project: Project): SetupService = WranglerProject.getInstance(project).context.setup
     }
 }

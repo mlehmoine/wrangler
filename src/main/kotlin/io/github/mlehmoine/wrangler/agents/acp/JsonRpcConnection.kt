@@ -36,13 +36,13 @@ class JsonRpcConnection(
     private val onNotification: suspend (method: String, params: JsonElement?) -> Unit,
     private val onMalformed: (String) -> Unit = {},
     private val onClosed: () -> Unit = {},
-    /** Observes every raw message, e.g. for debugging/recording. */
-    private val trace: ((incoming: Boolean, JsonObject) -> Unit)? = null,
 ) {
     private val reader: BufferedReader = input.bufferedReader(Charsets.UTF_8)
     private val writer: Writer = output.writer(Charsets.UTF_8)
     private val nextId = AtomicInteger(0)
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonElement>>()
+    /** Set once the agent's output has ended: no reply can come any more. */
+    @Volatile private var closed = false
 
     fun start() {
         scope.launch(Dispatchers.IO) {
@@ -56,12 +56,11 @@ class JsonRpcConnection(
                         null
                     }
                     if (msg == null) { onMalformed(line); continue }
-                    trace?.invoke(true, msg)
                     dispatch(msg)
                 }
             } finally {
-                val closed = RpcException(-32000, "Connection closed")
-                pending.values.forEach { it.completeExceptionally(closed) }
+                closed = true
+                pending.values.forEach { it.completeExceptionally(connectionClosed()) }
                 pending.clear()
                 onClosed()
             }
@@ -83,7 +82,8 @@ class JsonRpcConnection(
                 } catch (e: Exception) {
                     errorResponse(id, -32603, e.message ?: e.toString())
                 }
-                send(response)
+                // The agent may be gone by now (e.g. stopped while a permission question was open).
+                runCatching { send(response) }
             }
             method != null -> runCatching { onNotification(method, msg["params"]) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             id != null -> {
@@ -105,8 +105,14 @@ class JsonRpcConnection(
         val id = nextId.incrementAndGet()
         val deferred = CompletableDeferred<JsonElement>()
         pending[id] = deferred
-        send(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("method", method); put("params", params) })
         return try {
+            // Checked after registering: either this sees the close, or the reader's cleanup sees this request.
+            if (closed) throw connectionClosed()
+            try {
+                send(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("method", method); put("params", params) })
+            } catch (e: java.io.IOException) {
+                throw RpcException(CONNECTION_CLOSED, "Connection closed: ${e.message}")
+            }
             deferred.await()
         } finally {
             pending.remove(id)
@@ -118,7 +124,6 @@ class JsonRpcConnection(
     }
 
     private fun send(msg: JsonObject) {
-        trace?.invoke(false, msg)
         synchronized(writer) {
             writer.write(JSON.encodeToString(JsonObject.serializer(), msg))
             writer.write("\n")
@@ -130,12 +135,16 @@ class JsonRpcConnection(
         runCatching { synchronized(writer) { writer.close() } }
     }
 
+    private fun connectionClosed() = RpcException(CONNECTION_CLOSED, "Connection closed")
+
     private fun errorResponse(id: JsonElement, code: Int, message: String) = buildJsonObject {
         put("jsonrpc", "2.0"); put("id", id)
         put("error", buildJsonObject { put("code", code); put("message", message) })
     }
 
     companion object {
+        /** Our own code (JSON-RPC's implementation-defined range) for "the agent went away"; not ACP's -32000 auth_required. */
+        const val CONNECTION_CLOSED = -32099
         val JSON = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
     }
 }

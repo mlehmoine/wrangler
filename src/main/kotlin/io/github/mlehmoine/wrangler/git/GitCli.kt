@@ -1,5 +1,7 @@
 package io.github.mlehmoine.wrangler.git
 
+import io.github.mlehmoine.wrangler.util.Processes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -28,7 +30,8 @@ class GitCli(private val executable: String = "git") {
         coroutineScope {
             val out = async(Dispatchers.IO) { process.inputStream.readBytes().toString(Charsets.UTF_8) }
             val err = async(Dispatchers.IO) { process.errorStream.readBytes().toString(Charsets.UTF_8) }
-            val code = runInterruptible { process.waitFor() }
+            // Cancelled (e.g. a fetch from an unreachable remote): kill git and its ssh, which also ends the readers.
+            val code = try { runInterruptible { process.waitFor() } } catch (e: CancellationException) { Processes.killTree(process); throw e }
             GitResult(code, out.await(), err.await())
         }
     }

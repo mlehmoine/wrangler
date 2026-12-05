@@ -2,8 +2,8 @@ package io.github.mlehmoine.wrangler.agents
 
 import com.intellij.openapi.diagnostic.logger
 import io.github.mlehmoine.wrangler.agents.acp.AcpCommand
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
+import io.github.mlehmoine.wrangler.agents.JsonFields.stringList
+import io.github.mlehmoine.wrangler.agents.JsonFields.stringMap
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.nio.file.Files
@@ -19,9 +19,6 @@ object AcpJsonAgents {
     private val LOG = logger<AcpJsonAgents>()
     const val ID_PREFIX = "acp.json:"
 
-    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-    private val JSON = Json { allowTrailingComma = true; allowComments = true }
-
     fun defaultFile(): Path = Path.of(System.getProperty("user.home"), ".jetbrains", "acp.json")
 
     fun load(file: Path = defaultFile()): List<AcpJsonAgent> {
@@ -32,14 +29,12 @@ object AcpJsonAgents {
     }
 
     fun parse(text: String): List<AcpJsonAgent> {
-        val root = JSON.parseToJsonElement(text) as? JsonObject ?: return emptyList()
+        val root = JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: return emptyList()
         val servers = root["agent_servers"] as? JsonObject ?: return emptyList()
         return servers.mapNotNull { (name, value) ->
             val o = value as? JsonObject ?: return@mapNotNull null
             val command = (o["command"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val args = (o["args"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-            val env = (o["env"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.content?.let { k to it } }?.toMap().orEmpty()
-            AcpJsonAgent(name, AcpCommand(command, args, env))
+            AcpJsonAgent(name, AcpCommand(command, o.stringList("args"), o.stringMap("env")))
         }
     }
 }
@@ -73,5 +68,9 @@ object AgentRegistry {
     }
 
     /** The agent with [id], else the built-in default (Claude Code). */
-    fun find(id: String?): AgentAdapter? = all().let { list -> list.firstOrNull { it.id == id } ?: list.firstOrNull() }
+    /**
+     * The agent with [id]; for no id (a task that never chose), the default one. An id that's gone (removed or renamed
+     * in Settings) is null: quietly starting a different agent would be a surprise.
+     */
+    fun find(id: String?): AgentAdapter? = all().let { list -> if (id.isNullOrBlank()) list.firstOrNull() else list.firstOrNull { it.id == id } }
 }

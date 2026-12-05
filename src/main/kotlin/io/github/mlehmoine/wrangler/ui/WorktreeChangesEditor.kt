@@ -67,7 +67,9 @@ class WorktreeChangesEditorProvider : FileEditorProvider, DumbAware {
 class WorktreeChangesEditor(private val project: Project, private val file: WorktreeChangesFile) : UserDataHolderBase(), FileEditor {
     private val browser = SimpleAsyncChangesBrowser(project, false, true)
     private val preview = TreeHandlerDiffRequestProcessor("Wrangler.WorktreeChanges", browser.viewer, DefaultChangesTreeDiffPreviewHandler)
-    private val scope = CoroutineScope(WranglerProject.getInstance(project).scope.coroutineContext + SupervisorJob())
+    private val scope = WranglerProject.getInstance(project).scope.let { parent ->
+        CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[kotlinx.coroutines.Job]))
+    }
     private val status = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
     private val refresh = JButton("Refresh", AllIcons.Actions.Refresh)
 
@@ -104,8 +106,11 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
         }
         refresh.isEnabled = false
         status.text = "Reading changes…"
-        loading = scope.launch {
+        loading?.cancel()   // the newest reload wins
+        loading = scope.launch(Dispatchers.IO) {
             val result = runCatching { TaskService.getInstance(project).ops.changes(Path.of(task.worktreePath), file.against) }
+            // Finding each file in the VFS touches the disk: here, not on the EDT.
+            val shown = result.mapCatching { WorktreeViews.toChanges(it) }
             withContext(Dispatchers.EDT) {
                 refresh.isEnabled = true
                 val changes = result.getOrElse {
@@ -121,7 +126,7 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
                 val n = changes.files.size
                 status.text = "$n ${if (n == 1) "file" else "files"} changed $what · ${task.worktreePath}"
                 browser.viewer.emptyText.text = "No changes $what"
-                shownChanges = runCatching { WorktreeViews.toChanges(changes) }.getOrElse {
+                shownChanges = shown.getOrElse {
                     status.text = "Couldn't show the changes: ${it.message}"
                     return@withContext
                 }

@@ -76,7 +76,7 @@ class ChatReducer {
     private var nextKey = 0
     private var state = ChatState()
     private var sessions = 0
-    private val events = ArrayList<AgentEvent>()
+    private val session = SessionState.Fold()
 
     private fun key(prefix: String) = "$prefix${nextKey++}"
 
@@ -84,13 +84,17 @@ class ChatReducer {
 
     fun apply(e: AgentEvent): ChatState { applyOne(e); return snapshot() }
 
-    fun snapshot(): ChatState = state.copy(items = items.toList(), session = SessionState.of(events))
+    fun snapshot(): ChatState = state.copy(items = items.toList(), session = session.state)
 
     private fun applyOne(e: AgentEvent) {
-        events += e
+        session.add(e)
         when (e) {
             is AgentEvent.SessionStarted -> {
                 sessions++
+                // The previous session is over even if its end was never logged (the IDE was killed). Then forget its
+                // ids, which are the agent's and unique only within a session.
+                closeSession(e.t)
+                toolIndex.clear(); permissionIndex.clear()
                 state = state.copy(agentId = e.agentId)
                 when {
                     e.resumed -> note("Session resumed")
@@ -99,6 +103,7 @@ class ChatReducer {
             }
             is AgentEvent.SessionEnded -> {
                 finishStreaming()
+                closeSession(e.t)
                 val text = when (e.reason) {
                     EndReason.STOPPED -> "Agent stopped"
                     EndReason.EXITED -> "Agent exited"
@@ -124,6 +129,13 @@ class ChatReducer {
                 else items += ChatItem.Thought(key("th"), e.messageId, e.text)
             }
             is AgentEvent.ToolCallStarted -> {
+                val known = toolIndex[e.id]?.let { i -> (items[i] as? ChatItem.ToolCard)?.let { i to it } }
+                if (known != null) {
+                    // An update came first, or the id repeats: refresh that card rather than add another.
+                    val (i, c) = known
+                    items[i] = c.copy(kind = e.kind, title = e.title.ifBlank { c.title }, locations = e.locations.ifEmpty { c.locations })
+                    return
+                }
                 toolIndex[e.id] = items.size
                 items += ChatItem.ToolCard(key("tc"), e.id, e.kind, e.title, e.status, e.locations, null, emptyList(), e.t, null)
             }
@@ -161,10 +173,7 @@ class ChatReducer {
             is AgentEvent.TurnEnded -> {
                 finishStreaming()
                 // Permission requests can't outlive their turn.
-                permissionIndex.values.forEach { i ->
-                    val c = items[i] as? ChatItem.PermissionCard
-                    if (c != null && c.outcome == null) items[i] = c.copy(outcome = "Cancelled")
-                }
+                cancelOpenPermissions()
                 when (e.stopReason) {
                     "end_turn" -> {}
                     "cancelled" -> note("Interrupted")
@@ -185,6 +194,20 @@ class ChatReducer {
                 if (e.authenticated && !e.subscription) note("Using ${e.label} (${e.kind}), not a Claude subscription login.", error = true)
             }
         }
+    }
+
+    /** Nothing from an ended session can still be answered or finish: questions are cancelled, running tools failed. */
+    private fun closeSession(t: Long) {
+        cancelOpenPermissions()
+        toolIndex.values.forEach { i ->
+            val c = items[i] as? ChatItem.ToolCard
+            if (c != null && !c.status.finished) items[i] = c.copy(status = ToolStatus.FAILED, finishedAt = t)
+        }
+    }
+
+    private fun cancelOpenPermissions() = permissionIndex.values.forEach { i ->
+        val c = items[i] as? ChatItem.PermissionCard
+        if (c != null && c.outcome == null) items[i] = c.copy(outcome = "Cancelled")
     }
 
     private fun note(text: String, error: Boolean = false) { items += ChatItem.SystemNote(key("n"), text, error) }

@@ -39,7 +39,10 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
             val unpacked = Files.createDirectories(staging.resolve("unpacked"))
             unpack(archive, unpacked, binary.cmd)
             val staged = unpacked.resolve(binary.cmd).normalize()
-            if (!Files.exists(staged)) error("${agent.name} ${agent.version}: ${binary.cmd} isn't in the download")
+            if (!Files.isRegularFile(staged)) error("${agent.name} ${agent.version}: ${binary.cmd} isn't in the download")
+            // A symlink in the archive could point the command anywhere on disk.
+            if (!staged.toRealPath().startsWith(unpacked.toRealPath()))
+                error("${agent.name} ${agent.version}: ${binary.cmd} links outside its install directory")
             staged.toFile().setExecutable(true)
             Files.writeString(unpacked.resolve(DONE), binary.archive)
             deleteTree(dir)
@@ -110,7 +113,8 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
         }
 
         private fun fileName(url: String) = url.substringBefore('?').substringAfterLast('/').ifBlank { "download" }
-        private fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        /** One path segment from registry text: never `.`, `..` or anything with a separator. */
+        internal fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9._-]"), "_").let { if (it.isEmpty() || it.all { c -> c == '.' }) "_$it" else it }
 
         internal fun deleteTree(path: Path) {
             if (!Files.exists(path)) return

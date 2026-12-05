@@ -50,7 +50,8 @@ data class AuthMethod(
 )
 
 /** The agent needs a sign-in: its methods, and the command that started it (for `terminal` sign-in). */
-data class SignInRequest(val agentName: String, val methods: List<AuthMethod>, val command: List<String>, val env: Map<String, String>)
+/** [command] and [env] are how the agent is launched, for a `terminal` sign-in to run with the method's extra arguments. */
+data class SignInRequest(val agentName: String, val methods: List<AuthMethod>, val command: List<String>, val env: Map<String, String> = emptyMap())
 
 /** The user chose not to sign in, or must finish elsewhere (a terminal, an environment variable) and try again. */
 class SignInNeeded(message: String) : Exception(message)

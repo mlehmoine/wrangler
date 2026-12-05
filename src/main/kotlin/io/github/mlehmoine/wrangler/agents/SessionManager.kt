@@ -14,9 +14,12 @@ import io.github.mlehmoine.wrangler.tasks.TaskService
 import io.github.mlehmoine.wrangler.ui.chat.ChatItem
 import io.github.mlehmoine.wrangler.ui.chat.ChatReducer
 import io.github.mlehmoine.wrangler.ui.chat.ChatState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,9 +60,11 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     private val tasks get() = ctx.tasks
     private val scope: CoroutineScope get() = ctx.scope
     private val chats = ConcurrentHashMap<String, TaskChat>()
-    private val log = EventLog(ctx.dataDir.resolve("sessions"))
+    private val sessionsDir = ctx.dataDir.resolve("sessions")
 
     inner class TaskChat(val taskId: String) {
+        /** Logs from before they were kept per task are read from the shared folder. */
+        private val log = EventLog(sessionsDir.resolve(EventLog.safeName(taskId)), legacyDir = sessionsDir)
         private val reducer = ChatReducer()
         private val _state = MutableStateFlow(ChatState())
         val state: StateFlow<ChatState> = _state.asStateFlow()
@@ -74,6 +79,14 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         /** Counts effort reports, to wait for the new levels after a model switch. */
         val effortReports = MutableStateFlow(0)
         var collector: Job? = null
+        /** The coroutine starting an agent, so Stop can cancel a start that hangs (e.g. an agent that never answers). */
+        @Volatile var starting: Job? = null
+        /** Counts Stops, so a send queued behind a start that Stop cancelled doesn't start the agent again. */
+        val stops = java.util.concurrent.atomic.AtomicInteger()
+        /** Held for a whole prompt turn (see [send]). */
+        val turn = Mutex()
+        /** The session, while its events are still arriving. Judged by the collector, which ends when the session does. */
+        val liveSession: AgentSession? get() = session?.takeIf { collector?.isActive == true }
         private val pendingLog = ArrayList<AgentEvent>()
         private var lastTurnEndedAt: Long? = null
 
@@ -154,7 +167,10 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         TaskChat(id).also { c -> tasks.model.value.task(id)?.let(c::loadHistory) }
     }
 
-    fun status(taskId: String): SessionState = chats[taskId]?.state?.value?.session ?: SessionState.NotStarted
+    fun status(taskId: String): SessionState {
+        val chat = chats[taskId] ?: return SessionState.NotStarted
+        return if (chat.starting != null) SessionState.Starting else chat.state.value.session
+    }
 
     // ---- Lifecycle -----------------------------------------------------------------------
 
@@ -165,15 +181,24 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     fun send(taskId: String, text: String) = scope.launch {
         val task = tasks.model.value.task(taskId) ?: return@launch
         val chat = chat(taskId)
-        val firstPrompt = chat.state.value.items.none { it is ChatItem.UserMsg }
-        val session = ensureSession(taskId, fresh = false) ?: return@launch
-        if (task.mainCheckout) beforeMainCheckoutTurn(task, chat)
-        val prompt = if (firstPrompt && task.ticketUrl != null && tasks.settings().includeTicketInPrompt)
-            "$text\n\n(Ticket: ${task.ticketUrl})" else text
-        try {
-            session.sendPrompt(prompt)
-        } catch (e: Exception) {
-            chat.accept(AgentEvent.Error("Couldn't send prompt: ${e.message}"))
+        val stopsBefore = chat.stops.get()
+        // One turn at a time: a message sent while the agent starts or works waits for the turn before it.
+        chat.turn.withLock {
+            val session = ensureSession(taskId, fresh = false, stopsBefore) ?: run {
+                if (chat.stops.get() != stopsBefore) chat.accept(AgentEvent.Note("Not sent, because the agent was stopped: $text"))
+                return@launch
+            }
+            val firstPrompt = chat.state.value.items.none { it is ChatItem.UserMsg }
+            if (task.mainCheckout) beforeMainCheckoutTurn(task, chat)
+            val prompt = if (firstPrompt && task.ticketUrl != null && tasks.settings().includeTicketInPrompt)
+                "$text\n\n(Ticket: ${task.ticketUrl})" else text
+            try {
+                session.sendPrompt(prompt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chat.accept(AgentEvent.Error("Couldn't send prompt: ${e.message}"))
+            }
         }
     }
 
@@ -212,7 +237,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             return@launch
         }
         // The new model may offer different effort levels: keep the chat's level if it still exists.
-        withTimeoutOrNull(5.seconds) { chat.effortReports.first { it > reportsBefore } } ?: return@launch
+        withTimeoutOrNull(REPORT_WAIT) { chat.effortReports.first { it > reportsBefore } } ?: return@launch
         applyEffortNow(taskId, chat, session)
     }
 
@@ -256,8 +281,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             ?: io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().knownModes(nextAgentId(taskId, state))
 
     private suspend fun applyPreferredEffort(taskId: String, chat: TaskChat, session: AgentSession) {
-        val wanted = preferredEffort(taskId) ?: return
-        withTimeoutOrNull(5.seconds) { chat.effortsReportedBy.first { it == session.sessionId } } ?: return
+        preferredEffort(taskId) ?: return
+        withTimeoutOrNull(REPORT_WAIT) { chat.effortsReportedBy.first { it == session.sessionId } } ?: return
         applyEffortNow(taskId, chat, session)
     }
 
@@ -284,7 +309,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
 
     private suspend fun applyPreferredModel(taskId: String, chat: TaskChat, session: AgentSession) {
         val wanted = preferredModel(taskId) ?: return
-        withTimeoutOrNull(5.seconds) { chat.modelsReportedBy.first { it == session.sessionId } } ?: return
+        withTimeoutOrNull(REPORT_WAIT) { chat.modelsReportedBy.first { it == session.sessionId } } ?: return
         val state = chat.state.value
         if (state.currentModel == wanted) return
         val model = state.models.firstOrNull { it.id == wanted } ?: run {
@@ -297,7 +322,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             return
         }
         // The effort levels can change with the model: wait for the new ones before applying the effort.
-        withTimeoutOrNull(5.seconds) { chat.effortReports.first { it > reportsBefore } }
+        withTimeoutOrNull(REPORT_WAIT) { chat.effortReports.first { it > reportsBefore } }
     }
 
     /** The chat's own choice, else the default from Settings → Tools → Wrangler; null = leave it to the agent. */
@@ -310,7 +335,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
      */
     private suspend fun applyPreferredMode(taskId: String, chat: TaskChat, session: AgentSession) {
         val wanted = preferredMode(taskId) ?: return
-        withTimeoutOrNull(5.seconds) { chat.modesReportedBy.first { it == session.sessionId } } ?: return
+        withTimeoutOrNull(REPORT_WAIT) { chat.modesReportedBy.first { it == session.sessionId } } ?: return
         val state = chat.state.value
         if (state.currentMode == wanted || state.modes.none { it.id == wanted }) return
         runCatching { session.setMode(wanted) }.onFailure {
@@ -326,13 +351,15 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val task = tasks.model.value.task(taskId) ?: return
         if (task.agentId == agentId) return
         tasks.updateTask(taskId, touch = false) { this.agentId = agentId }
-        tasks.settings().lastAgentId = agentId
+        tasks.rememberAgent(agentId)
         val name = AgentRegistry.find(agentId)?.displayName ?: agentId
         chat(taskId).accept(AgentEvent.Note("Agent set to $name. Your next message starts a new session."))
     }
 
     suspend fun stopNow(taskId: String) {
         val chat = chats[taskId] ?: return
+        chat.stops.incrementAndGet()
+        chat.starting?.cancelAndJoin()
         chat.lock.withLock {
             chat.session?.stop()
             chat.collector?.join()
@@ -346,58 +373,81 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         ensureSession(taskId, fresh = true)
     }
 
-    private suspend fun ensureSession(taskId: String, fresh: Boolean): AgentSession? {
+    /** [stopsBefore]: [TaskChat.stops] when the user asked; a Stop since then means don't start. */
+    private suspend fun ensureSession(taskId: String, fresh: Boolean, stopsBefore: Int = chat(taskId).stops.get()): AgentSession? {
         val chat = chat(taskId)
         return chat.lock.withLock {
-            chat.session?.takeIf { chat.state.value.session.running }?.let { return@withLock it }
-            val task = tasks.model.value.task(taskId) ?: return@withLock null
-            val adapter = AgentRegistry.find(task.agentId) ?: run {
-                chat.accept(AgentEvent.Error("No agent adapter is installed")); return@withLock null
-            }
-            (adapter.availability() as? Availability.Unavailable)?.let {
-                chat.accept(AgentEvent.Error(it.reason, recoverable = false)); return@withLock null
-            }
-            val spec = SessionSpec(
-                Path.of(task.worktreePath), clientFileOps = null, // TODO(M2): document-routed fs for main checkout
-                progress = { text ->
-                    chat.accept(AgentEvent.Note(text))
-                    tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, text))
-                },
-                signIn = { request -> io.github.mlehmoine.wrangler.ui.AgentSignIn.choose(ctx.projectFor(task.worktreePath), request, task.worktreePath) },
-            )
-            tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, "Starting ${adapter.displayName}"))
-            // Only resume a session that belongs to this agent; after switching agents, start fresh.
-            val lastAgent = chat.state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
-            val resumeId = if (fresh || lastAgent != adapter.id) null else task.sessionIds.lastOrNull()
-            val session = try {
-                if (resumeId != null) {
-                    try {
-                        adapter.resume(spec, resumeId, scope)
-                    } catch (e: SignInNeeded) {
-                        throw e
-                    } catch (e: Exception) {
-                        LOG.info("Resume of $resumeId failed, starting a new session", e)
-                        chat.accept(AgentEvent.Note("Couldn't resume the previous session (${e.message}); starting a new one."))
-                        adapter.start(spec, scope)
-                    }
-                } else adapter.start(spec, scope)
-            } catch (e: SignInNeeded) {
-                chat.accept(AgentEvent.Note(e.message ?: "${adapter.displayName} needs you to sign in."))
-                chat.publishStatus(null)
-                return@withLock null
-            } catch (e: Exception) {
-                LOG.warn("Agent failed to start", e)
-                chat.accept(AgentEvent.Error("${adapter.displayName} failed to start: ${e.message}", recoverable = false))
-                chat.publishStatus(null)
-                return@withLock null
-            }
-            chat.session = session
-            chat.collector = scope.launch { session.events.collect { chat.accept(it) } }
-            applyPreferredMode(taskId, chat, session)
-            applyPreferredModel(taskId, chat, session)
-            applyPreferredEffort(taskId, chat, session)
-            session
+            chat.liveSession?.let { return@withLock it }
+            if (chat.stops.get() != stopsBefore) return@withLock null   // Stop was pressed while this waited
+            chat.starting = currentCoroutineContext()[Job]
+            try { startSession(taskId, chat, fresh) } finally { chat.starting = null }
         }
+    }
+
+    /** With [TaskChat.lock] held. */
+    private suspend fun startSession(taskId: String, chat: TaskChat, fresh: Boolean): AgentSession? {
+        // Nothing from the previous session applies to the new one: its log, nor what it reported.
+        chat.session = null
+        chat.modesReportedBy.value = null
+        chat.modelsReportedBy.value = null
+        chat.effortsReportedBy.value = null
+        val task = tasks.model.value.task(taskId) ?: return null
+        val adapter = AgentRegistry.find(task.agentId) ?: run {
+            chat.accept(AgentEvent.Error(
+                if (task.agentId.isNullOrBlank()) "No agent is available."
+                else "This chat's agent (${task.agentId}) isn't configured any more. Pick another agent in the chat's header, " +
+                    "or add it again in Settings → Tools → Wrangler → Agents.",
+                recoverable = false))
+            return null
+        }
+        (adapter.availability() as? Availability.Unavailable)?.let {
+            chat.accept(AgentEvent.Error(it.reason, recoverable = false)); return null
+        }
+        val spec = SessionSpec(
+            Path.of(task.worktreePath), clientFileOps = null, // TODO(M2): document-routed fs for main checkout
+            progress = { text ->
+                chat.accept(AgentEvent.Note(text))
+                tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, text))
+            },
+            signIn = { request -> io.github.mlehmoine.wrangler.ui.AgentSignIn.choose(ctx.projectFor(task.worktreePath), request, task.worktreePath) },
+        )
+        tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, "Starting ${adapter.displayName}"))
+        // Only resume a session that belongs to this agent; after switching agents, start fresh.
+        val lastAgent = chat.state.value.agentId?.let { if (it == "acp") ClaudeCodeAdapter.ID else it }
+        val resumeId = if (fresh || lastAgent != adapter.id) null else task.sessionIds.lastOrNull()
+        val session = try {
+            if (resumeId != null) {
+                try {
+                    adapter.resume(spec, resumeId, scope)
+                } catch (e: SignInNeeded) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    LOG.info("Resume of $resumeId failed, starting a new session", e)
+                    chat.accept(AgentEvent.Note("Couldn't resume the previous session (${e.message}); starting a new one."))
+                    adapter.start(spec, scope)
+                }
+            } else adapter.start(spec, scope)
+        } catch (e: CancellationException) {
+            chat.publishStatus(null)   // stopped while starting
+            throw e
+        } catch (e: SignInNeeded) {
+            chat.accept(AgentEvent.Note(e.message ?: "${adapter.displayName} needs you to sign in."))
+            chat.publishStatus(null)
+            return null
+        } catch (e: Exception) {
+            LOG.warn("Agent failed to start", e)
+            chat.accept(AgentEvent.Error("${adapter.displayName} failed to start: ${e.message}", recoverable = false))
+            chat.publishStatus(null)
+            return null
+        }
+        chat.session = session
+        chat.collector = scope.launch { session.events.collect { chat.accept(it) } }
+        applyPreferredMode(taskId, chat, session)
+        applyPreferredModel(taskId, chat, session)
+        applyPreferredEffort(taskId, chat, session)
+        return session
     }
 
     /** DESIGN §3.8 editor safety: save open documents and add a Local History label before each turn. */
@@ -411,15 +461,23 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     private fun refreshFiles(taskId: String, s: ChatState, toolCallId: String) {
         val card = s.items.filterIsInstance<ChatItem.ToolCard>().firstOrNull { it.id == toolCallId } ?: return
         if (card.kind !in setOf("edit", "delete", "move", "execute")) return
-        val paths = (card.locations + card.diffs.map { it.path }).distinct().map { Path.of(it) }.ifEmpty {
+        val worktree = tasks.model.value.task(taskId)?.worktreePath?.let { Path.of(it) } ?: return
+        // Locations come from the agent: skip what isn't a path; relative ones are in the worktree.
+        val paths = (card.locations + card.diffs.map { it.path }).distinct()
+            .mapNotNull { runCatching { worktree.resolve(it) }.getOrNull() }
             // A shell command can touch anything: refresh the task's working directory.
-            listOfNotNull(tasks.model.value.task(taskId)?.worktreePath?.let { Path.of(it) })
-        }
+            .ifEmpty { listOf(worktree) }
         LocalFileSystem.getInstance().refreshNioFiles(paths, true, true, null)
     }
 
     companion object {
         private val LOG = logger<SessionManager>()
+        /**
+         * How long to wait for a session to report its modes, models or effort levels. They come with the agent's
+         * reply to session/new (or a config change), so they are already queued: this only runs out for an agent
+         * that doesn't report them.
+         */
+        private val REPORT_WAIT = 1.seconds
 
         internal fun planProgress(plan: List<PlanItem>): PlanProgress? {
             if (plan.isEmpty()) return null

@@ -15,7 +15,8 @@ import io.github.mlehmoine.wrangler.agents.SessionModes
 
 /** IDE-wide Wrangler preferences (Settings → Tools → Wrangler). */
 @Service(Service.Level.APP)
-@State(name = "WranglerSettings", storages = [Storage("wrangler.xml")])
+// Not synced (Settings Sync, Backup and Sync): custom agents' env may hold API keys, and the repositories part is machine paths.
+@State(name = "WranglerSettings", storages = [Storage("wrangler.xml", roamingType = com.intellij.openapi.components.RoamingType.DISABLED)])
 class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
     class State {
         /**
@@ -78,8 +79,18 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
         var description: String? = null
     }
 
-    private fun memory(agentId: String): AgentMemory = synchronized(this) {
-        state.agents.firstOrNull { it.id == agentId } ?: AgentMemory().also { it.id = agentId; state.agents += it }
+    /**
+     * Agents report what they offer from background threads while the IDE may be saving: an update builds a new
+     * entry and a new list and swaps it in, so a save never sees a list or an entry change under it.
+     */
+    private fun updateMemory(agentId: String, change: (AgentMemory) -> Unit) = synchronized(this) {
+        val old = state.agents.firstOrNull { it.id == agentId }
+        val updated = AgentMemory().also { m ->
+            m.id = agentId
+            if (old != null) { m.models = old.models; m.efforts = old.efforts; m.modes = old.modes }
+            change(m)
+        }
+        state.agents = state.agents.filterTo(mutableListOf()) { it.id != agentId }.also { it += updated }
     }
     private fun remembered(agentId: String): AgentMemory? = synchronized(this) { state.agents.firstOrNull { it.id == agentId } }
     private val legacyAgent = io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter.ID
@@ -88,14 +99,14 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
         (remembered(agentId)?.models?.takeIf { it.isNotEmpty() } ?: state.knownModels.takeIf { agentId == legacyAgent }.orEmpty()).map(::fromBean)
 
     fun rememberModels(agentId: String, models: List<io.github.mlehmoine.wrangler.agents.SessionModel>) {
-        memory(agentId).models = models.mapTo(mutableListOf(), ::toBean)
+        updateMemory(agentId) { it.models = models.mapTo(mutableListOf(), ::toBean) }
     }
 
     fun knownEfforts(agentId: String): List<io.github.mlehmoine.wrangler.agents.SessionModel> =
         (remembered(agentId)?.efforts?.takeIf { it.isNotEmpty() } ?: state.knownEfforts.takeIf { agentId == legacyAgent }.orEmpty()).map(::fromBean)
 
     fun rememberEfforts(agentId: String, efforts: List<io.github.mlehmoine.wrangler.agents.SessionModel>) {
-        memory(agentId).efforts = efforts.mapTo(mutableListOf(), ::toBean)
+        updateMemory(agentId) { it.efforts = efforts.mapTo(mutableListOf(), ::toBean) }
     }
 
     /** The modes [agentId] offered last time; Claude Code's are known before it ever runs. */
@@ -104,13 +115,13 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
             ?: SessionModes.CLAUDE.takeIf { agentId == legacyAgent }.orEmpty()
 
     fun rememberModes(agentId: String, modes: List<SessionMode>) {
-        memory(agentId).modes = modes.mapTo(mutableListOf()) { m -> ModelBean().also { it.id = m.id; it.name = m.name; it.description = m.description } }
+        updateMemory(agentId) { mem -> mem.modes = modes.mapTo(mutableListOf()) { m -> ModelBean().also { it.id = m.id; it.name = m.name; it.description = m.description } } }
     }
 
     private fun fromBean(b: ModelBean) = io.github.mlehmoine.wrangler.agents.SessionModel(b.id, b.name, b.description)
     private fun toBean(m: io.github.mlehmoine.wrangler.agents.SessionModel) = ModelBean().also { it.id = m.id; it.name = m.name; it.description = m.description }
 
-    private var state = State()
+    @Volatile private var state = State()
     override fun getState(): State = state
     override fun loadState(loaded: State) { state = loaded }
 

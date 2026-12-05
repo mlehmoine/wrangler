@@ -22,7 +22,10 @@ import io.github.mlehmoine.wrangler.ui.RemoveTaskFlow
 import io.github.mlehmoine.wrangler.ui.TaskFilter
 import io.github.mlehmoine.wrangler.ui.chat.ChatFiles
 import io.github.mlehmoine.wrangler.agents.SessionManager
+import com.intellij.openapi.application.EDT
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.nio.file.Files
 
 /** Base for actions on the selected task(s). */
@@ -188,7 +191,14 @@ class AdoptWorktreeAction : DumbAwareAction() {
             else -> return
         }
         service.scope.launch {
-            val task = service.adopt(wt)
+            val task = try {
+                service.adopt(wt)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: e.toString(), "Couldn't Adopt Worktree") }
+                return@launch
+            }
             if (runSetup) SetupService.getInstance(project).runSetup(task, explicit = true)
         }
     }

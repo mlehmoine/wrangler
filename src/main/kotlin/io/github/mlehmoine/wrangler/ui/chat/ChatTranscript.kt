@@ -59,7 +59,7 @@ private val Removed = Color(0x33E5534B)
 fun ChatTranscript(
     state: ChatState,
     onPermission: (requestId: String, optionId: String?) -> Unit,
-    onOpenPath: (path: String, line: Int?) -> Unit,
+    onOpenPath: (path: String) -> Unit,
 ) {
     ProvideMarkdownStyling {
         Column(Modifier.fillMaxSize().background(JewelTheme.globalColors.panelBackground)) {
@@ -73,7 +73,7 @@ fun ChatTranscript(
 }
 
 @Composable
-private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit, onOpenPath: (String, Int?) -> Unit) {
+private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit, onOpenPath: (String) -> Unit) {
     val listState = rememberLazyListState()
     val items = state.items
     // Follow the stream while you're at the bottom; don't yank the view if you've scrolled up to read.
@@ -117,13 +117,26 @@ private fun UserMessage(m: ChatItem.UserMsg) {
     }
 }
 
+/**
+ * Links in agent output open in the browser. Any other kind (`file:`, an app's own scheme) could launch something
+ * through the OS, and the link text can hide where it goes: ask first, showing the real target.
+ */
+private fun openLink(url: String) {
+    val scheme = url.substringBefore(':', "").lowercase()
+    if (scheme in setOf("http", "https", "mailto") ||
+        com.intellij.openapi.ui.Messages.showYesNoDialog(
+            "The agent's link opens:\n\n$url\n\nOpen it?", "Open Link?", com.intellij.openapi.ui.Messages.getWarningIcon(),
+        ) == com.intellij.openapi.ui.Messages.YES
+    ) BrowserUtil.browse(url)
+}
+
 @Composable
 private fun AssistantMessage(m: ChatItem.AssistantMsg) {
     Markdown(
         m.markdown,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         selectable = true,
-        onUrlClick = { BrowserUtil.browse(it) },
+        onUrlClick = ::openLink,
     )
 }
 
@@ -138,7 +151,7 @@ private fun ThoughtItem(t: ChatItem.Thought) {
 }
 
 @Composable
-private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String, Int?) -> Unit) {
+private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String) -> Unit) {
     // Completed tool cards collapse to one line (DESIGN §6.3 long sessions).
     var expanded by rememberSaveable(c.key) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().border(1.dp, JewelTheme.globalColors.borders.normal, CardShape)) {
@@ -166,7 +179,7 @@ private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String, Int?) -> Uni
 }
 
 @Composable
-private fun PermissionCardItem(p: ChatItem.PermissionCard, onPermission: (String, String?) -> Unit, onOpenPath: (String, Int?) -> Unit) {
+private fun PermissionCardItem(p: ChatItem.PermissionCard, onPermission: (String, String?) -> Unit, onOpenPath: (String) -> Unit) {
     val pending = p.outcome == null
     val border = if (pending) JewelTheme.globalColors.text.warning else JewelTheme.globalColors.borders.normal
     Column(Modifier.fillMaxWidth().border(if (pending) 2.dp else 1.dp, border, CardShape).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -231,17 +244,18 @@ private fun WorkingFooter(state: ChatState) {
 }
 
 @Composable
-private fun PathLink(path: String, onOpenPath: (String, Int?) -> Unit) {
+private fun PathLink(path: String, onOpenPath: (String) -> Unit) {
     Text(
-        Path.of(path).fileName?.toString() ?: path,
+        // From the agent: a string that isn't a valid path just shows as is.
+        runCatching { Path.of(path).fileName?.toString() }.getOrNull() ?: path,
         color = JewelTheme.globalColors.text.info,
-        modifier = Modifier.clickable { onOpenPath(path, null) },
+        modifier = Modifier.clickable { onOpenPath(path) },
         fontWeight = FontWeight.Medium,
     )
 }
 
 @Composable
-private fun DiffView(d: FileDiff, onOpenPath: (String, Int?) -> Unit) {
+private fun DiffView(d: FileDiff, onOpenPath: (String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         PathLink(d.path, onOpenPath)
         Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {

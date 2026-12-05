@@ -19,6 +19,9 @@ data class WranglerConfig(
     /** Read from [LEGACY_FILE_NAME]: scripts then also get the old `FART_*` variables. */
     val legacy: Boolean = false,
 ) {
+    /** The file this was read from (or would be). */
+    val fileName: String get() = if (legacy) LEGACY_FILE_NAME else FILE_NAME
+
     companion object {
         const val FILE_NAME = ".wrangler.json"
         /** The name before the plugin was renamed from Fart; read when [FILE_NAME] is absent. */

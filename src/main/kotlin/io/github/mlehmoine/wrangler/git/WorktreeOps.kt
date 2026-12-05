@@ -52,7 +52,7 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
 
     /** True if [ref] (branch, remote branch, tag, sha) names a commit. */
     suspend fun resolvesToCommit(repo: Path, ref: String): Boolean =
-        git.run(repo, "rev-parse", "--verify", "--quiet", "$ref^{commit}").ok
+        isSafeRef(ref) && git.run(repo, "rev-parse", "--verify", "--quiet", "$ref^{commit}").ok
 
     suspend fun listWorktrees(repo: Path): List<WorktreeInfo> =
         WorktreeListParser.parse(git.run(repo, "worktree", "list", "--porcelain").orThrow().stdout)
@@ -64,20 +64,24 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
         git.run(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes/").orThrow().stdout.lines()
             .filter { it.isNotBlank() && !it.endsWith("/HEAD") }
 
-    suspend fun checkNewBranch(repo: Path, branch: String): BranchCheck {
-        if (!git.run(repo, "check-ref-format", "--branch", branch).ok) return BranchCheck.Invalid("\"$branch\" is not a valid branch name")
-        return BranchCheck.of(branch, localBranches(repo), remoteBranches(repo))
-    }
-
     /** Fetches the remote a base like `origin/main` lives on. Failure is non-fatal (DESIGN §3.1 step 1). */
     suspend fun fetchBaseIfRemote(repo: Path, base: String): Boolean {
         val remotes = git.run(repo, "remote").stdout.lines().filter { it.isNotBlank() }
         val remote = remotes.firstOrNull { base.startsWith("$it/") } ?: return true
-        return git.run(repo, "fetch", remote, base.removePrefix("$remote/")).ok
+        val branch = base.removePrefix("$remote/")
+        if (!isSafeRef(branch)) return false
+        return git.run(repo, "fetch", remote, branch).ok
+    }
+
+    /** `git switch -c <branch>` in [repo]: a new branch from the current HEAD, keeping local changes. */
+    suspend fun switchToNewBranch(repo: Path, branch: String) {
+        requireRef(branch)
+        git.run(repo, "switch", "-c", branch).orThrow()
     }
 
     /** `git worktree add -b <branch> <path> <base>` or, for an existing branch, `git worktree add <path> <branch>`. */
     suspend fun addWorktree(repo: Path, path: Path, branch: String, base: String?, createBranch: Boolean) {
+        requireRef(branch); base?.let(::requireRef)
         val args = if (createBranch) listOf("worktree", "add", "-b", branch, path.toString()) + listOfNotNull(base)
         else listOf("worktree", "add", path.toString(), branch)
         git.run(repo, *args.toTypedArray()).orThrow()
@@ -87,6 +91,7 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
         GitStatusParser.parse(git.run(worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all").orThrow().stdout)
 
     suspend fun aheadBehind(repo: Path, branch: String, base: String): AheadBehind? {
+        if (!isSafeRef(branch) || !isSafeRef(base)) return null
         val r = git.run(repo, "rev-list", "--left-right", "--count", "$base...$branch")
         if (!r.ok) return null
         val (behind, ahead) = r.stdout.trim().split(Regex("\\s+")).map { it.toInt() }
@@ -94,7 +99,7 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
     }
 
     suspend fun isMerged(repo: Path, branch: String, base: String): Boolean =
-        git.run(repo, "merge-base", "--is-ancestor", branch, base).ok
+        isSafeRef(branch) && isSafeRef(base) && git.run(repo, "merge-base", "--is-ancestor", branch, base).ok
 
     /** Commits everything, running the user's git hooks as normal. */
     suspend fun commitWip(worktree: Path, message: String) {
@@ -115,10 +120,22 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
         git.run(repo, "worktree", "remove", "--force", worktree.toString())
 
     /** `git branch -d` only: refuses unmerged branches. */
-    suspend fun deleteMergedBranch(repo: Path, branch: String): GitResult =
-        git.run(repo, "branch", "-d", branch)
+    suspend fun deleteMergedBranch(repo: Path, branch: String): GitResult {
+        requireRef(branch)
+        return git.run(repo, "branch", "-d", branch)
+    }
 
     suspend fun prune(repo: Path): GitResult = git.run(repo, "worktree", "prune")
+
+    companion object {
+        /**
+         * Refs come from `.wrangler.json` (a base branch) and from the user. One starting with `-` would be read by git
+         * as an option (e.g. `--upload-pack=<command>` to `git fetch`), so such names never reach git.
+         */
+        fun isSafeRef(ref: String) = ref.isNotEmpty() && !ref.startsWith("-")
+
+        fun requireRef(ref: String) = require(isSafeRef(ref)) { "“$ref” isn't a valid branch or ref name." }
+    }
 }
 
 object DefaultBranch {

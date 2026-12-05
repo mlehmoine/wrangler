@@ -37,7 +37,6 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             ui { Messages.showWarningDialog(project, "The agent is working in “${task.name}”. Interrupt or stop it before removing the task.", "Remove Task") }
             return
         }
-        sessions.stopNow(task.id)
         var check = withBackgroundProgress(project, "Checking “${task.name}” for uncommitted work") { remover.check(task) }
         var discard: Set<String>? = null
 
@@ -74,7 +73,11 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                         "End task “${task.name}”? Wrangler touches no files and deletes no branch; the work stays in your checkout.",
                         "Finish Task", "Finish", "Cancel", null) == Messages.OK
                 }
-                if (ok) { ui { io.github.mlehmoine.wrangler.ui.chat.ChatFiles.closeEverywhere(task.id) }; service.forgetTask(task.id) }
+                if (ok && !agentStartedWorking(sessions)) {
+                    sessions.stopNow(task.id)
+                    ui { io.github.mlehmoine.wrangler.ui.chat.ChatFiles.closeEverywhere(task.id) }
+                    service.forgetTask(task.id)
+                }
                 return
             }
             is TaskRemover.Check.Clean -> {
@@ -92,6 +95,9 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             is TaskRemover.Check.Dirty -> return
         }
 
+        // Only now that the user has confirmed: cancelling must leave the agent as it was.
+        if (agentStartedWorking(sessions)) return
+        sessions.stopNow(task.id)
         var runTeardown = true
         while (true) {
             val setup = SetupService.getInstance(project)
@@ -108,9 +114,9 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                 is TaskRemover.Result.TeardownFailed -> {
                     val choice = ui {
                         Messages.showDialog(project,
-                            "The project's teardown script failed" + (result.exitCode?.let { " (exit $it)" } ?: "") + ".\n" +
+                            "The project's teardown script ${result.reason}.\n" +
                                 "“Remove without teardown” doesn't touch your work; it only skips the project's cleanup.",
-                            "Teardown Failed", arrayOf("Retry Teardown", "Remove Without Teardown", "Cancel"), 0, Messages.getWarningIcon())
+                            "Project Teardown", arrayOf("Retry Teardown", "Remove Without Teardown", "Cancel"), 0, Messages.getWarningIcon())
                     }
                     when (choice) { 0 -> {}; 1 -> runTeardown = false; else -> return }
                 }
@@ -120,6 +126,13 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                 }
             }
         }
+    }
+
+    /** The agent may have been given work while the dialogs were open: don't kill that. */
+    private suspend fun agentStartedWorking(sessions: io.github.mlehmoine.wrangler.agents.SessionManager): Boolean {
+        if (!sessions.status(task.id).busy) return false
+        ui { Messages.showWarningDialog(project, "The agent started working in “${task.name}”. Interrupt or stop it, then remove the task again.", "Remove Task") }
+        return true
     }
 
     private fun dirtyDialog(files: List<StatusEntry>): Int = Messages.showDialog(

@@ -16,11 +16,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false   # Gradle runs downloaded plugins; don't leave the token in .git/config
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 25
-          cache: gradle
+          # No Gradle cache: the job holds the signing key, so it builds from clean downloads only.
       - name: Tag matches pluginVersion
         run: |
           version=$(grep '^pluginVersion=' gradle.properties | cut -d= -f2)
@@ -31,6 +33,13 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Test
         run: xvfb-run --auto-servernum ./gradlew test
+      - name: Plugin Verifier
+        run: ./gradlew verifyPlugin
+      # Before publishing: a missing CHANGELOG section must stop the release, not fail it after the upload.
+      - name: Release notes
+        run: |
+          ./gradlew getChangelog --quiet --no-header --project-version="$VERSION" > release-notes.md
+          if [ ! -s release-notes.md ]; then echo "::error::CHANGELOG.md has no section for $VERSION"; exit 1; fi
       - name: Sign and publish to the Marketplace
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
@@ -42,7 +51,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ./gradlew getChangelog --quiet --no-header --project-version="$VERSION" > release-notes.md
           prerelease=""
           case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" build/distributions/*-signed.zip \

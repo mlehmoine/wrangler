@@ -1,6 +1,8 @@
 package io.github.mlehmoine.wrangler.agents.registry
 
-import kotlinx.serialization.json.Json
+import io.github.mlehmoine.wrangler.agents.JsonFields
+import io.github.mlehmoine.wrangler.agents.JsonFields.stringList
+import io.github.mlehmoine.wrangler.agents.JsonFields.stringMap
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,12 +33,9 @@ data class RegistryAgent(
 }
 
 object RegistryParser {
-    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-    private val JSON = Json { allowTrailingComma = true; allowComments = true }
-
     /** Lenient: entries without an id, name, version or a usable distribution are skipped. */
     fun parse(text: String): List<RegistryAgent> {
-        val root = JSON.parseToJsonElement(text) as? JsonObject ?: return emptyList()
+        val root = JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: return emptyList()
         val agents = root["agents"] as? JsonArray ?: return emptyList()
         return agents.mapNotNull { (it as? JsonObject)?.let(::agent) }
     }
@@ -48,7 +47,7 @@ object RegistryParser {
             val b = v as? JsonObject ?: return@mapNotNull null
             val archive = b.str("archive") ?: return@mapNotNull null
             val cmd = b.str("cmd") ?: return@mapNotNull null
-            platform to RegistryAgent.Binary(archive, cmd, b.strings("args"), b.env(), b.str("sha256"))
+            platform to RegistryAgent.Binary(archive, cmd, b.stringList("args"), b.stringMap("env"), b.str("sha256"))
         }?.toMap().orEmpty()
         val agent = RegistryAgent(
             id = id,
@@ -63,10 +62,8 @@ object RegistryParser {
         return agent.takeIf { it.npx != null || it.uvx != null || it.binaries.isNotEmpty() }
     }
 
-    private fun JsonObject.pkg() = str("package")?.let { RegistryAgent.Package(it, strings("args"), env()) }
+    private fun JsonObject.pkg() = str("package")?.let { RegistryAgent.Package(it, stringList("args"), stringMap("env")) }
     private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
-    private fun JsonObject.strings(key: String) = (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-    private fun JsonObject.env() = (this["env"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.content?.let { k to it } }?.toMap().orEmpty()
 }
 
 /** The registry's platform keys: `darwin|linux|windows` + `-aarch64|-x86_64`. */
