@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Report on GitHub** in the IDE's error dialog: opens a new GitHub issue filled in with the error and versions, for review before submitting.
+- The task list, when there are no tasks, offers New Task… and says what a task is.
+- Notification actions that fix the problem: Show setup log and Retry setup when setup fails or did not run, Open plugin settings when the Fart plugin is still enabled. Attention notifications offer Don't show again.
 - Chat: ↑ in the message box recalls your earlier messages in the chat, newest first; ↓ goes back to what you were typing.
 - Tasks in the main checkout offer agents file access through the IDE: reads see unsaved editor changes, writes land in open editors with undo and Local History, never overwrite edits the agent hasn't seen, and stay inside the project. Used by agents that support ACP file access (Claude Code reads and writes files itself).
 - A task's setup script output streams into a card at the top of its chat, and stays there after a restart.

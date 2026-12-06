@@ -169,6 +169,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
 
     private fun rebuild(m: WranglerModel, filter: TaskFilter) {
         wranglerModel = m
+        showEmptyState(noTasks = m.tasks.isEmpty())
         val nodes = buildNodes(m, filter)
         val current = (0 until root.childCount).map { root.getChildAt(it) as DefaultMutableTreeNode }
         rebuilding = true
@@ -203,6 +204,23 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
             if (paths.isNotEmpty()) tree.selectionPaths = paths.toTypedArray()
         } finally {
             rebuilding = false
+        }
+    }
+
+    private var emptyStateNoTasks: Boolean? = null
+
+    /** UI guidelines: an empty tool window helps to start. With tasks hidden by the filter, it says so instead. */
+    private fun showEmptyState(noTasks: Boolean) {
+        if (emptyStateNoTasks == noTasks) return
+        emptyStateNoTasks = noTasks
+        tree.emptyText.clear()
+        if (noTasks) {
+            tree.emptyText.appendText(WranglerBundle.message("taskTreePanel.empty.title"))
+            tree.emptyText.appendSecondaryText(WranglerBundle.message("taskTreePanel.empty.newTask"),
+                com.intellij.ui.SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { NewTaskDialog.show(project, null) }
+            tree.emptyText.appendLine(WranglerBundle.message("taskTreePanel.empty.hint"))
+        } else {
+            tree.emptyText.appendText(WranglerBundle.message("taskTreePanel.empty.filtered"))
         }
     }
 

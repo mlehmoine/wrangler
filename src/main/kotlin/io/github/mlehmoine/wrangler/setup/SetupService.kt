@@ -1,7 +1,11 @@
 package io.github.mlehmoine.wrangler.setup
 
 import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
@@ -58,7 +62,7 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             tasks.updateTask(task.id, touch = false) { if (setup != SetupState.RUNNING) setup = SetupState.SKIPPED }
             // An invalid .wrangler.json is always reported: otherwise the agent starts in a worktree that was never set up.
             val invalid = configError(repo)
-            if (explicit || invalid != null) notify(task, WranglerBundle.message("setupService.notify.didNotRun", task.name, invalid ?: whyNoScript(repo)))
+            if (explicit || invalid != null) notify(task, WranglerBundle.message("setupService.notify.didNotRun", task.name, invalid ?: whyNoScript(repo)), actions = arrayOf(retryAction(task)))
             return true
         }
         when (val permission = permission(command, task, repo, config)) {
@@ -68,7 +72,7 @@ class SetupService internal constructor(private val ctx: RepoContext) {
                 if (explicit) notify(task, WranglerBundle.message("setupService.notify.didNotRun", task.name, when (permission) {
                     Permission.UNTRUSTED -> WranglerBundle.message("setupService.reason.untrusted")
                     else -> WranglerBundle.message("setupService.reason.declined", command.argv.joinToString(" "))
-                }))
+                }), actions = arrayOf(retryAction(task)))
                 return true
             }
         }
@@ -89,7 +93,8 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         }
         if (!result.success) notify(task, WranglerBundle.message("setupService.notify.failed", task.name, describe(result)) +
             (missingScript(command, repo)?.let { " " + WranglerBundle.message("setupService.notify.missingScript", it.toString()) } ?: "") +
-            " " + WranglerBundle.message("setupService.notify.log", logFile(task, ScriptContext.Event.SETUP).toString()))
+            " " + WranglerBundle.message("setupService.notify.log", logFile(task, ScriptContext.Event.SETUP).toString()),
+            actions = arrayOf(logAction(task), retryAction(task)))
         else if (explicit) notify(task, WranglerBundle.message("setupService.notify.finished", task.name) +
             (result.info.takeIf { it.isNotEmpty() }?.let { " " + WranglerBundle.message("setupService.notify.reported", it.entries.joinToString(", ") { (k, v) -> "$k=$v" }) } ?: ""),
             NotificationType.INFORMATION)
@@ -249,10 +254,24 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         else -> WranglerBundle.message("setupService.result.failed", r.exitCode.toString())
     }
 
-    private fun notify(task: TaskRecord, text: String, type: NotificationType = NotificationType.WARNING) {
+    private fun notify(task: TaskRecord, text: String, type: NotificationType = NotificationType.WARNING, vararg actions: AnAction) {
         NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
             // Notifications are HTML; task names can come from ticket titles.
-            .createNotification(com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(text), type).notify(ctx.projectFor(task.worktreePath))
+            .createNotification(com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(text), type)
+            .also { n -> actions.forEach(n::addAction) }
+            .notify(ctx.projectFor(task.worktreePath))
+    }
+
+    /** UI guidelines: a warning offers the action that fixes it. */
+    private fun retryAction(task: TaskRecord) = NotificationAction.createSimpleExpiring(WranglerBundle.message("setupService.action.retry")) {
+        tasks.model.value.task(task.id)?.let { t -> tasks.scope.launch { runSetup(t, explicit = true) } }
+    }
+
+    private fun logAction(task: TaskRecord) = NotificationAction.create(WranglerBundle.message("setupService.action.showLog")) { e, n ->
+        val project = e.project ?: ctx.projectFor(task.worktreePath) ?: return@create
+        LocalFileSystem.getInstance().refreshAndFindFileByNioFile(logFile(task, ScriptContext.Event.SETUP))
+            ?.let { FileEditorManager.getInstance(project).openFile(it, true) }
+        n.expire()
     }
 
     companion object {
