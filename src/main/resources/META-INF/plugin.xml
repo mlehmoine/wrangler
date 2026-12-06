@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>io.github.mlehmoine.wrangler</id>
     <name>Wrangler</name>
-    <vendor url="https://github.com/mlehmoine/wrangler">mlehmoine</vendor>
+    <vendor email="mark@lehmoine.org" url="https://github.com/mlehmoine/wrangler">mlehmoine</vendor>
     <!-- Description and change notes come from README.md and CHANGELOG.md at build time (build.gradle). -->
 
     <!-- DESIGN §8: platform + Git + terminal only, so it installs in every JetBrains IDE. -->
