@@ -45,6 +45,9 @@ dependencies {
         bundledModule 'intellij.platform.vcs.log'
         bundledModule 'intellij.platform.vcs.log.impl'
         testFramework TestFrameworkType.Platform.INSTANCE
+        // Pinned: left implicit, the Gradle plugin looks up the latest version on every run, and when that lookup
+        // fails it reports only "Plugin Verifier executable not found". Bump with platformVersion.
+        pluginVerifier(providers.gradleProperty('pluginVerifierVersion'))
     }
     // kotlinx.serialization runtime is provided by the platform; only compile against it.
     compileOnly 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'

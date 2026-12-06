@@ -53,8 +53,10 @@ jobs:
           distribution: temurin
           java-version: 25
           cache: gradle
+      # It downloads the verifier and the IDE: one retry rides out a network hiccup without hiding real failures,
+      # which fail the same way twice.
       - name: Plugin Verifier
-        run: ./gradlew verifyPlugin
+        run: ./gradlew verifyPlugin || { echo "::warning::verifyPlugin failed; retrying once"; sleep 30; ./gradlew verifyPlugin; }
       - name: Verifier report
         if: always()
         uses: actions/upload-artifact@v7
