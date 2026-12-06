@@ -725,7 +725,7 @@ and carry on when it finishes. Over plain ACP:
 ### 5.4 Attention
 - IDE notification (balloon) and optional system notification when a task enters
   **Needs you** or **Idle**, rate-limited, suppressed if that chat is focused.
-- Status bar widget: `Wrangler: 2 need you · 3 working`, click opens the tool window.
+- Status bar widget: `2 need you · 3 working` (nothing when no task needs a look), click opens the tool window.
 
 ---
 

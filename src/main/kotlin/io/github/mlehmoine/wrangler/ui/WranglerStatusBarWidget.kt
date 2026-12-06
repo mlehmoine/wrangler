@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 import java.awt.Component
 import java.awt.event.MouseEvent
 
-/** DESIGN §5.4: `Wrangler: 2 need you · 3 working` in the status bar; a click opens the task list. */
+/** DESIGN §5.4: `2 need you · 3 working` in the status bar, nothing when no task needs a look; a click opens the task list. */
 class WranglerStatusBarWidgetFactory : StatusBarWidgetFactory {
     override fun getId() = WranglerStatusBarWidget.ID
     override fun getDisplayName() = "Wrangler Tasks"
@@ -46,7 +46,7 @@ class WranglerStatusBarWidget(private val project: Project) : StatusBarWidget, S
         }
     }
 
-    override fun getText(): String = summary?.let { "Wrangler: $it" } ?: "Wrangler"
+    override fun getText(): String = summary.orEmpty()
     override fun getTooltipText() = "Wrangler tasks: click to show the task list"
     override fun getAlignment() = Component.CENTER_ALIGNMENT
     override fun getClickConsumer(): Consumer<MouseEvent> = Consumer { project.wranglerToolWindow()?.show() }
