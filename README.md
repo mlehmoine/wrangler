@@ -14,13 +14,14 @@ Wrangler runs coding agents in parallel inside your JetBrains IDE, each in its o
   worktree's own window.
 - **See every agent at a glance.** The task list shows which agents are working, waiting for you, or
   done, with what changed on each branch.
-- **Any ACP agent.** Claude Code is built in, using your existing Claude login. Add Gemini CLI, Codex,
-  GitHub Copilot, OpenCode, goose and others from the ACP Registry, or any agent that speaks the
-  Agent Client Protocol.
+- **Any ACP agent.** Claude Code is built in, using your existing Claude login. Add other agents from the
+  ACP Registry, or any agent that speaks the Agent Client Protocol.
 - **Fits your project.** Name branches from a template, start from your team's base branch, and copy
   `.env` files or pick ports with your own setup and teardown scripts, configured in `.wrangler.json`.
 
 Needs git. Claude Code and other npm-based agents also need Node.js.
+
+[Source code](https://github.com/mlehmoine/wrangler) · [Report an issue](https://github.com/mlehmoine/wrangler/issues)
 <!-- Plugin description end -->
 
 Source, issues and docs: [github.com/mlehmoine/wrangler](https://github.com/mlehmoine/wrangler).
