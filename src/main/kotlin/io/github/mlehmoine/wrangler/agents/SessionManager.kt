@@ -210,7 +210,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         fun publishStatus(s: ChatState?) {
             val st = s ?: _state.value
             val activity = when (st.session) {
-                SessionState.AwaitingPermission -> st.pendingPermissions.firstOrNull()?.let { "Waiting for you: ${it.title}" }
+                SessionState.AwaitingPermission -> st.pendingPermissions.firstOrNull()?.let { "Waiting for approval: ${it.title}" }
                 // The agent's own calls: its sub-agents' are listed apart ([AgentStatus.subagents]).
                 SessionState.Working -> st.items.lastOrNull { it is ChatItem.ToolCard && !it.status.finished && it.parentId == null }
                     ?.let { (it as ChatItem.ToolCard).let { c -> if (c.subagent) "Waiting for its sub-agent: ${c.title}" else c.title } } ?: "Thinking"
@@ -294,7 +294,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                chat.accept(AgentEvent.Error("Couldn't send prompt: ${e.message}"))
+                chat.accept(AgentEvent.Error("Could not send prompt: ${e.message}"))
             }
         }
     }
@@ -318,7 +318,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val (chat, session) = running(taskId) ?: return@launch
         if (chat.state.value.currentMode == modeId) return@launch
         runCatching { session.setMode(modeId) }.onFailure {
-            chat.accept(AgentEvent.Error("Couldn't change mode: ${it.message}"))
+            chat.accept(AgentEvent.Error("Could not change mode: ${it.message}"))
         }
     }
 
@@ -332,7 +332,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         if (chat.state.value.currentModel == modelId) return@launch
         val reportsBefore = chat.effortReports.value
         runCatching { session.setModel(modelId) }.onFailure {
-            chat.accept(AgentEvent.Error("Couldn't change model: ${it.message}"))
+            chat.accept(AgentEvent.Error("Could not change model: ${it.message}"))
             return@launch
         }
         // The new model may offer different effort levels: keep the chat's level if it still exists.
@@ -350,7 +350,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state = chat.state.value
         if (state.currentEffort == effortId || state.efforts.none { it.id == effortId }) return@launch
         runCatching { session.setEffort(effortId) }.onFailure {
-            chat.accept(AgentEvent.Error("Couldn't change effort: ${it.message}"))
+            chat.accept(AgentEvent.Error("Could not change effort: ${it.message}"))
         }
     }
 
@@ -389,11 +389,11 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state = chat.state.value
         if (state.currentEffort == wanted) return
         val level = state.efforts.firstOrNull { it.id == wanted } ?: run {
-            if (state.efforts.isNotEmpty()) chat.accept(AgentEvent.Note("This model doesn't offer the ${wanted} effort level; using ${state.efforts.firstOrNull { it.id == state.currentEffort }?.name ?: "its default"}."))
+            if (state.efforts.isNotEmpty()) chat.accept(AgentEvent.Note("This model does not offer the ${wanted} effort level; using ${state.efforts.firstOrNull { it.id == state.currentEffort }?.name ?: "its default"}."))
             return
         }
         runCatching { session.setEffort(wanted) }.onFailure {
-            chat.accept(AgentEvent.Error("Couldn't set effort to ${level.name}: ${it.message}"))
+            chat.accept(AgentEvent.Error("Could not set effort to ${level.name}: ${it.message}"))
         }
     }
 
@@ -411,12 +411,12 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state = chat.state.value
         if (state.currentModel == wanted) return
         val model = state.models.firstOrNull { it.id == wanted } ?: run {
-            chat.accept(AgentEvent.Note("The model this chat used ($wanted) isn't offered any more; using ${state.models.firstOrNull { it.id == state.currentModel }?.label ?: "the agent's default"}."))
+            chat.accept(AgentEvent.Note("The model this chat used ($wanted) is not offered any more; using ${state.models.firstOrNull { it.id == state.currentModel }?.label ?: "the agent's default"}."))
             return
         }
         val reportsBefore = chat.effortReports.value
         runCatching { session.setModel(wanted) }.onFailure {
-            chat.accept(AgentEvent.Error("Couldn't switch to ${model.label}: ${it.message}"))
+            chat.accept(AgentEvent.Error("Could not switch to ${model.label}: ${it.message}"))
             return
         }
         // The effort levels can change with the model: wait for the new ones before applying the effort.
@@ -437,7 +437,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state = chat.state.value
         if (state.currentMode == wanted || state.modes.none { it.id == wanted }) return
         runCatching { session.setMode(wanted) }.onFailure {
-            chat.accept(AgentEvent.Error("Couldn't switch to the ${state.modes.first { m -> m.id == wanted }.name} mode: ${it.message}"))
+            chat.accept(AgentEvent.Error("Could not switch to the ${state.modes.first { m -> m.id == wanted }.name} mode: ${it.message}"))
         }
     }
 
@@ -451,7 +451,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         tasks.updateTask(taskId, touch = false) { this.agentId = agentId }
         tasks.rememberAgent(agentId)
         val name = AgentRegistry.find(agentId)?.displayName ?: agentId
-        chat(taskId).accept(AgentEvent.Note("Agent set to $name. Your next message starts a new session."))
+        chat(taskId).accept(AgentEvent.Note("Agent set to $name. The next message starts a new session."))
     }
 
     suspend fun stopNow(taskId: String) {
@@ -525,7 +525,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 "Agent Running in the Terminal", "Start Anyway", "Cancel", com.intellij.openapi.ui.Messages.getWarningIcon(),
             ) == com.intellij.openapi.ui.Messages.YES
         }
-        if (!ok) chat.accept(AgentEvent.Note("The chat's agent wasn't started: $agent is running in this task's terminal."))
+        if (!ok) chat.accept(AgentEvent.Note("The chat's agent was not started: $agent is running in this task's terminal."))
         return ok
     }
 
@@ -569,7 +569,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val adapter = AgentRegistry.find(task.agentId) ?: run {
             chat.accept(AgentEvent.Error(
                 if (task.agentId.isNullOrBlank()) "No agent is available."
-                else "This chat's agent (${task.agentId}) isn't configured any more. Pick another agent in the chat's header, " +
+                else "This chat's agent (${task.agentId}) is not configured any more. Pick another agent in the chat's header, " +
                     "or add it again in Settings → Tools → Wrangler → Agents.",
                 recoverable = false))
             return null
@@ -606,7 +606,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                     if (takeOver != null) throw e
                     LOG.info("Resume of $resumeId failed, starting a new session", e)
                     // DESIGN §4.2.1: the old session stays in the chat as a read-only record; the new one starts without it.
-                    chat.accept(AgentEvent.Note("Couldn't resume the previous session (${e.message}). Its messages above are kept " +
+                    chat.accept(AgentEvent.Note("Could not resume the previous session (${e.message}). Its messages above are kept " +
                         "as a read-only record; the agent starts a new session without them, so repeat anything it needs to know."))
                     adapter.start(spec, scope)
                 }
@@ -615,7 +615,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             chat.publishStatus(null)   // stopped while starting
             throw e
         } catch (e: SignInNeeded) {
-            chat.accept(AgentEvent.Note(e.message ?: "${adapter.displayName} needs you to sign in."))
+            chat.accept(AgentEvent.Note(e.message ?: "${adapter.displayName} requires signing in."))
             chat.publishStatus(null)
             return null
         } catch (e: Exception) {
@@ -650,13 +650,13 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val servers = try {
             McpConfig.parse(text, ClaudeCodeAdapter.shellEnv())
         } catch (e: Exception) {
-            chat.accept(AgentEvent.Note("${McpConfig.FILE_NAME} isn't valid (${e.message}), so its MCP servers weren't passed to the agent."))
+            chat.accept(AgentEvent.Note("${McpConfig.FILE_NAME} is not valid (${e.message}), so its MCP servers were not passed to the agent."))
             return emptyList()
         }
         if (servers.isEmpty()) return emptyList()
         val project = ctx.projectFor(task.worktreePath)
         if (project == null || !com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) {
-            chat.accept(AgentEvent.Note("The project isn't trusted, so the MCP servers in ${McpConfig.FILE_NAME} weren't passed to the agent."))
+            chat.accept(AgentEvent.Note("The project is not trusted, so the MCP servers in ${McpConfig.FILE_NAME} were not passed to the agent."))
             return emptyList()
         }
         // The file as written (before ${VAR}s are filled in), so an edit to it asks again.
@@ -669,16 +669,16 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 "This repository's ${McpConfig.FILE_NAME} gives agents these MCP servers:\n\n" +
                     // As written: ${VAR}s name the variables of yours each server would receive.
                     McpConfig.parse(text, null).joinToString("\n") { "  ${it.name}: ${it.describe()}" } +
-                    "\n\nCommands among them will run with your permissions, and each server gets the variables named " +
+                    "\n\nCommands among them will run with full user permissions, and each server gets the variables named " +
                     "above. Give them to ${adapter.displayName}?",
                 "Use the Repository's MCP Servers?",
-                "Allow", "Don't Allow", com.intellij.openapi.ui.Messages.getWarningIcon(),
+                "Allow", "Do not Allow", com.intellij.openapi.ui.Messages.getWarningIcon(),
             ) == com.intellij.openapi.ui.Messages.YES
         }
         if (ok) tasks.approveScript(key)
         else {
             declinedMcp += key
-            chat.accept(AgentEvent.Note("The MCP servers in ${McpConfig.FILE_NAME} weren't passed to the agent."))
+            chat.accept(AgentEvent.Note("The MCP servers in ${McpConfig.FILE_NAME} were not passed to the agent."))
         }
         return if (ok) servers else emptyList()
     }

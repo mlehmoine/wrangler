@@ -129,7 +129,7 @@ class NewTaskDialog internal constructor(
 
         if (ctx.mainHolder != null) {
             inMain.isEnabled = false
-            mainNote.text = "In use by “${ctx.mainHolder.name}”"
+            mainNote.text = "In use by '${ctx.mainHolder.name}'"
         } else {
             mainNote.text = "Branch: ${ctx.currentBranch ?: "(detached)"} (current)"
         }
@@ -165,7 +165,7 @@ class NewTaskDialog internal constructor(
             cell(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(inWorktree); add(Box.createHorizontalStrut(12)); add(inMain); add(Box.createHorizontalStrut(12)); add(inExisting) })
             cell(mainNote)
         }
-        if (!ctx.hasCommits) row("") { comment("This repository has no commits yet, so only Main checkout is available until you make a first commit.") }
+        if (!ctx.hasCommits) row("") { comment("This repository has no commits yet, so only Main checkout is available until the first commit.") }
         row("") { cell(mainNewBranch) }
         row("Branch:") { cell(branchField).align(AlignX.FILL) }
         row("") { cell(branchNote); cell(useExisting) }
@@ -178,7 +178,7 @@ class NewTaskDialog internal constructor(
             row("Base branch:") { cell(baseField).align(AlignX.FILL) }
             row("Agent:") { cell(agentCombo) }
             row("Folder:") { cell(folderCombo) }
-            if (ctx.usedFallbackRoot) row { comment("The repository's parent directory isn't writable, so worktrees go under ~/.wrangler/worktrees.") }
+            if (ctx.usedFallbackRoot) row { comment("The repository's parent directory is not writable, so worktrees go under ~/.wrangler/worktrees.") }
         }
     }
 
@@ -253,7 +253,7 @@ class NewTaskDialog internal constructor(
             is BranchCheck.ExistsLocally -> "Branch exists. Use it, or try ${suffixed()}."
             is BranchCheck.ExistsOnRemote -> "Exists on remote as ${check.remoteRef}. Use it, or try ${suffixed()}."
             is BranchCheck.PrefixCollision ->
-                "git can't create this: branch “${check.existing}” exists, and a name can't be both a branch and a folder."
+                "git cannot create this: branch '${check.existing}' exists, and a name cannot be both a branch and a folder."
         }
         if (ctx.userName == null && ctx.template.contains("{user}") && branchNote.text.isEmpty())
             branchNote.text = "No git user.name set, so {user} was left out. Set it with git config user.name."
@@ -292,13 +292,13 @@ class NewTaskDialog internal constructor(
             return ValidationInfo("The main checkout has a detached HEAD", inMain)
         if (!isMain() && !ctx.hasCommits)
             return ValidationInfo("This repository has no commits yet. Make a first commit so worktrees have something to branch from.", inWorktree)
-        if (isMain() && ctx.mainHolder != null) return ValidationInfo("Main checkout is in use by “${ctx.mainHolder.name}”", inMain)
+        if (isMain() && ctx.mainHolder != null) return ValidationInfo("Main checkout is in use by '${ctx.mainHolder.name}'", inMain)
         when (check) {
             is BranchCheck.Invalid -> return ValidationInfo(check.reason, branchField)
-            is BranchCheck.PrefixCollision -> return ValidationInfo("Branch “${check.existing}” blocks this name", branchField)
+            is BranchCheck.PrefixCollision -> return ValidationInfo("Branch '${check.existing}' blocks this name", branchField)
             is BranchCheck.ExistsLocally, is BranchCheck.ExistsOnRemote ->
                 if (isMain()) return ValidationInfo("Branch already exists: choose another name", branchField)
-                else if (!useExisting.isSelected) return ValidationInfo("Branch already exists: tick “Use existing branch” or rename it", branchField)
+                else if (!useExisting.isSelected) return ValidationInfo("Branch already exists: tick 'Use existing branch' or rename it", branchField)
             else -> {}
         }
         if (!isMain()) {
@@ -383,16 +383,16 @@ class NewTaskDialog internal constructor(
             val runSetupForExisting = dialog.runSetupForExisting.isSelected   // read on the EDT, before the dialog is gone
             service.scope.launch {
                 val task = try {
-                    withBackgroundProgress(project, "Creating task “${req.naming.name}”") { service.createTask(req) }
+                    withBackgroundProgress(project, "Creating task '${req.naming.name}'") { service.createTask(req) }
                 } catch (e: Exception) {
                     withContext(Dispatchers.EDT) {
-                        Messages.showErrorDialog(project, e.message ?: e.toString(), "Couldn't Create Task")
+                        Messages.showErrorDialog(project, e.message ?: e.toString(), "Could not Create Task")
                     }
                     return@launch
                 }
                 if (ctx.usedFallbackRoot) {
                     NotificationGroupManager.getInstance().getNotificationGroup("Wrangler").createNotification(
-                        "Worktrees for this repository are stored under ${ctx.worktreeRoot} because its parent directory isn't writable.",
+                        "Worktrees for this repository are stored under ${ctx.worktreeRoot} because its parent directory is not writable.",
                         NotificationType.INFORMATION,
                     ).notify(project)
                 }
@@ -405,7 +405,7 @@ class NewTaskDialog internal constructor(
                 val sessions = SessionManager.getInstance(project)
                 if (setupOk) sessions.start(task.id)
                 else sessions.chat(task.id).accept(io.github.mlehmoine.wrangler.agents.AgentEvent.Note(
-                    "Setup failed, so the agent wasn't started. Use Retry Setup in the task's menu, or send a message to start the agent anyway."))
+                    "Setup failed, so the agent was not started. Use Retry Setup in the task's menu, or send a message to start the agent anyway."))
             }
         }
     }

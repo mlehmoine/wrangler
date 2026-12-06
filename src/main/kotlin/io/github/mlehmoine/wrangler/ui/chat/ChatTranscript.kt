@@ -303,7 +303,7 @@ private fun WorkingFooter(state: ChatState) {
     if (state.session !is SessionState.Working && state.session !is SessionState.AwaitingPermission) return
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(started) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
-    val label = if (state.session is SessionState.AwaitingPermission) "Waiting for you" else "Working"
+    val label = if (state.session is SessionState.AwaitingPermission) "Waiting for approval" else "Working"
     Text(
         "$label… ${formatDuration(now - started)}",
         color = JewelTheme.globalColors.text.info,

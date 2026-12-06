@@ -18,7 +18,7 @@ class ClaudeCodeAdapter : CommandAgent() {
 
     override fun availability(): Availability =
         if (npx() != null) Availability.Available
-        else Availability.Unavailable("Node.js (npx) was not found on your shell PATH. Install Node 18+ to run Claude Code over ACP.")
+        else Availability.Unavailable("Node.js (npx) was not found on the shell PATH. Install Node 18+ to run Claude Code over ACP.")
 
     override fun command(progress: (String) -> Unit): AcpCommand =
         AcpCommand((npx() ?: error((availability() as Availability.Unavailable).reason)).toString(), listOf("-y", PACKAGE))

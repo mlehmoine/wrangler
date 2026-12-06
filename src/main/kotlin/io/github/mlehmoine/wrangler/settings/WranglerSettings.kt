@@ -141,7 +141,7 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
     override fun loadState(loaded: State) { state = loaded }
 
     enum class ChromeChoice(val label: String) {
-        FOLLOW_CLAUDE_CODE("Same as Claude Code's “Enabled by default”"),
+        FOLLOW_CLAUDE_CODE("Same as Claude Code's 'Enabled by default'"),
         ON("Always on"),
         OFF("Off"),
     }
@@ -165,7 +165,7 @@ class WranglerConfigurable : BoundConfigurable("Wrangler") {
                 row {
                     notify = checkBox("Notify me when a task needs me, finishes, or stalls")
                         .bindSelected({ settings.state.notify }, { settings.state.notify = it })
-                        .comment("Not for the chat you're looking at.")
+                        .comment("Not for the chat in view.")
                 }
                 row {
                     checkBox("Also as system notifications while the IDE is in the background")
@@ -186,7 +186,7 @@ class WranglerConfigurable : BoundConfigurable("Wrangler") {
                 row("Claude in Chrome:") {
                     comboBox(WranglerSettings.ChromeChoice.entries, textListCellRenderer { it?.label ?: "" })
                         .bindItem({ settings.state.chrome }, { settings.state.chrome = it ?: WranglerSettings.ChromeChoice.FOLLOW_CLAUDE_CODE })
-                        .comment("Lets agents drive your Chrome browser, as <code>claude --chrome</code> does in a terminal. " +
+                        .comment("Lets agents drive the Chrome browser, as <code>claude --chrome</code> does in a terminal. " +
                             "Needs the Claude in Chrome extension. Applies to agents started after the change.")
                 }
                 row("Stalled after:") {
@@ -199,8 +199,8 @@ class WranglerConfigurable : BoundConfigurable("Wrangler") {
                 row {
                     checkBox("Give agents the repository's MCP servers (.mcp.json)")
                         .bindSelected({ settings.state.passMcpServers }, { settings.state.passMcpServers = it })
-                        .comment("For agents that don't read <code>.mcp.json</code> themselves (Claude Code does). Only in " +
-                            "trusted projects, and Wrangler asks you first whenever the file changes.")
+                        .comment("For agents that do not read <code>.mcp.json</code> themselves (Claude Code does). Only in " +
+                            "trusted projects, and Wrangler asks first whenever the file changes.")
                 }
             }
         }

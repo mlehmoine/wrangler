@@ -27,7 +27,7 @@ object TaskDetails {
             task.archived -> DetailLine(DetailLine.Kind.AGENT, "Archived")
             agent?.processOnly == true -> DetailLine(DetailLine.Kind.AGENT, agent.activity ?: "An agent is running in the terminal")
             state is SessionState.AwaitingPermission ->
-                DetailLine(DetailLine.Kind.WAITING, "Waiting for your approval: " + (agent.activity?.removePrefix("Waiting for you: ") ?: "a permission request"))
+                DetailLine(DetailLine.Kind.WAITING, "Waiting for approval: " + (agent.activity?.removePrefix("Waiting for approval: ") ?: "a permission request"))
             state is SessionState.Ended && state.reason == io.github.mlehmoine.wrangler.agents.EndReason.FAILED ->
                 DetailLine(DetailLine.Kind.WAITING, "Agent failed" + (agent.error?.let { ": $it" } ?: "") + ". Send a message to restart it.")
             task.setup == SetupState.FAILED -> DetailLine(DetailLine.Kind.WAITING, "Setup failed: see Show Setup Log, or Retry Setup")
@@ -39,9 +39,9 @@ object TaskDetails {
             state is SessionState.Working -> DetailLine(DetailLine.Kind.AGENT,
                 (agent.activity ?: "Thinking") + (agent.turnStartedAt?.let { " · " + elapsed(now - it) } ?: ""))
             status == TaskStatus.DONE_UNREAD -> DetailLine(DetailLine.Kind.WAITING,
-                "Finished " + ago(agent?.lastTurnEndedAt, now) + ": waiting for your reply (unread)")
+                "Finished " + ago(agent?.lastTurnEndedAt, now) + ": waiting for a reply (unread)")
             state is SessionState.Idle -> DetailLine(DetailLine.Kind.WAITING,
-                "Waiting for your next message" + (agent.lastTurnEndedAt?.let { " · last turn " + ago(it, now) } ?: ""))
+                "Waiting for the next message" + (agent.lastTurnEndedAt?.let { " · last turn " + ago(it, now) } ?: ""))
             state is SessionState.Ended -> DetailLine(DetailLine.Kind.AGENT, "Agent stopped. Send a message to resume.")
             task.sessionIds.isNotEmpty() -> DetailLine(DetailLine.Kind.AGENT, "Agent not running. Send a message to resume.")
             else -> DetailLine(DetailLine.Kind.AGENT, "No agent yet. Open the chat to start one.")
@@ -65,7 +65,7 @@ object TaskDetails {
         }
 
         // Its last words matter when it's waiting on you.
-        if (state is SessionState.Idle || status == TaskStatus.DONE_UNREAD) agent?.lastReply?.let { lines += DetailLine(DetailLine.Kind.REPLY, "“$it”") }
+        if (state is SessionState.Idle || status == TaskStatus.DONE_UNREAD) agent?.lastReply?.let { lines += DetailLine(DetailLine.Kind.REPLY, "'$it'") }
 
         model.git[task.id]?.let { g ->
             val parts = mutableListOf(task.branch.ifEmpty { "(detached)" })

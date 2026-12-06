@@ -226,7 +226,7 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
             ApplicationManager.getApplication().invokeLater({
                 loading = false
                 fresh.onSuccess { show(it); status.text = "" }
-                    .onFailure { filter(); status.text = if (all.isEmpty()) "Couldn't load the ACP Registry: ${it.message}" else "Showing the saved list: couldn't update it (${it.message})" }
+                    .onFailure { filter(); status.text = if (all.isEmpty()) "Could not load the ACP Registry: ${it.message}" else "Showing the saved list: could not update it (${it.message})" }
             }, ModalityState.any()) { isDisposed }   // the dialog may be closed by then
         }
         init()
@@ -274,7 +274,7 @@ private class CustomAgentDialog(
         row("Name:") { cell(name).align(AlignX.FILL).focused() }
         row("Command:") {
             cell(command).align(AlignX.FILL)
-                .comment("An executable on your shell PATH, or an absolute path. For example <code>gemini</code> or <code>/usr/local/bin/goose</code>.")
+                .comment("An executable on the shell PATH, or an absolute path. For example <code>gemini</code> or <code>/usr/local/bin/goose</code>.")
         }
         row("Arguments:") { cell(args).align(AlignX.FILL).comment("For example <code>--acp</code>. Quote arguments that contain spaces.") }
         row("Environment:") { cell(JBScrollPane(env)).align(AlignX.FILL).comment("One <code>NAME=value</code> per line, such as an API key.") }

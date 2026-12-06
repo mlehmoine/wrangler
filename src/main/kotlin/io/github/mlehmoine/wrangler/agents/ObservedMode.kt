@@ -99,7 +99,7 @@ object ClaudeHooks {
 
     private fun parse(text: String?): JsonObject =
         if (text.isNullOrBlank()) JsonObject(emptyMap())
-        else JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error("$SETTINGS isn't a JSON object")
+        else JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error("$SETTINGS is not a JSON object")
 
     private fun withoutOurs(root: JsonObject): JsonObject {
         val hooks = root["hooks"] as? JsonObject ?: return root
@@ -154,7 +154,7 @@ data class ObservedState(
                 "idle_prompt" -> base.copy(state = SessionState.Idle)
                 // Older Claude Code sends no type, only for permission prompts.
                 "permission_prompt", "elicitation_dialog", null ->
-                    base.copy(state = SessionState.AwaitingPermission, activity = "Waiting for you: " + (str("message") ?: "a permission request"))
+                    base.copy(state = SessionState.AwaitingPermission, activity = "Waiting for approval: " + (str("message") ?: "a permission request"))
                 else -> base   // e.g. auth_success: nothing for you to do
             }
             // The turn is over: any sub-agent it waited for is done (one whose PostToolUse never came, e.g. interrupted).

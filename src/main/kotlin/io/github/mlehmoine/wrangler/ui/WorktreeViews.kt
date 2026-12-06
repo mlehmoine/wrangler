@@ -36,11 +36,11 @@ object WorktreeViews {
     /** Opens a Git log tab showing the task's branch. */
     fun showBranchHistory(project: Project, task: TaskRecord) {
         if (task.branch.isBlank()) {
-            Messages.showInfoMessage(project, "“${task.name}” has a detached HEAD, so there is no branch to show.", "Branch History")
+            Messages.showInfoMessage(project, "'${task.name}' has a detached HEAD, so there is no branch to show.", "Branch History")
             return
         }
         if (!VcsProjectLog.isAvailable(project)) {
-            Messages.showInfoMessage(project, "The Git log isn't available in this project: it has no Git root registered.", "Branch History")
+            Messages.showInfoMessage(project, "The Git log is not available in this project: it has no Git root registered.", "Branch History")
             return
         }
         VcsProjectLog.getInstance(project).openLogTab(VcsLogFilterObject.collection(VcsLogFilterObject.fromBranch(task.branch)))

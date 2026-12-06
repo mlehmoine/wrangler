@@ -285,12 +285,12 @@ class AcpSession private constructor(
         }
         val request = io.github.mlehmoine.wrangler.agents.SignInRequest(
             agentName, authMethods, command?.let { listOf(it.command) + it.args }.orEmpty(), command?.env.orEmpty())
-        val method = signIn.invoke(request) ?: throw io.github.mlehmoine.wrangler.agents.SignInNeeded("$agentName needs you to sign in.")
+        val method = signIn.invoke(request) ?: throw io.github.mlehmoine.wrangler.agents.SignInNeeded("$agentName requires signing in.")
         when (method.type) {
             "terminal" -> throw io.github.mlehmoine.wrangler.agents.SignInNeeded(
-                "Finish signing in to $agentName in the terminal, then send your message again.")
+                "Finish signing in to $agentName in the terminal, then send the message again.")
             "env_var" -> throw io.github.mlehmoine.wrangler.agents.SignInNeeded(
-                "Set ${method.vars.joinToString(", ")} for $agentName (in Settings → Tools → Wrangler → Agents, or your shell profile), then send your message again.")
+                "Set ${method.vars.joinToString(", ")} for $agentName (in Settings → Tools → Wrangler → Agents, or the shell profile), then send the message again.")
         }
         rpc.request("authenticate", buildJsonObject { put("methodId", method.id) })
         return block()
@@ -305,8 +305,8 @@ class AcpSession private constructor(
     private val offeredMcpServers by lazy {
         val (ok, skipped) = io.github.mlehmoine.wrangler.agents.McpConfig.supported(mcpServers, agentCapabilities)
         if (skipped.isNotEmpty()) emit(AgentEvent.Note(
-            "$agentName can't connect to MCP servers over ${skipped.map { it.transport.value }.distinct().joinToString(" or ")}, " +
-                "so these weren't passed to it: ${skipped.joinToString(", ") { it.name }}."))
+            "$agentName cannot connect to MCP servers over ${skipped.map { it.transport.value }.distinct().joinToString(" or ")}, " +
+                "so these were not passed to it: ${skipped.joinToString(", ") { it.name }}."))
         ok
     }
 
@@ -346,7 +346,7 @@ class AcpSession private constructor(
                 suppressUpdates = true
                 try { rpc.request("session/load", params) } finally { suppressUpdates = false }
             }
-            else -> throw RpcException(-32601, "Agent can't resume sessions")
+            else -> throw RpcException(-32601, "Agent cannot resume sessions")
         }
         announce(id)
         (result as? JsonObject)?.let { AcpUpdates.modes(it) }?.let(::emit)

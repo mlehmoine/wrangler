@@ -146,8 +146,8 @@ class TaskService internal constructor(private val ctx: RepoContext) {
             val startPoint = remote ?: if (req.createBranch) req.baseBranch else req.branch
             if (!ops.resolvesToCommit(repo, startPoint))
                 throw IllegalStateException(
-                    if (req.createBranch) "Base branch “${req.baseBranch}” doesn't exist. Choose another base under Options."
-                    else "Branch “${req.branch}” doesn't exist."
+                    if (req.createBranch) "Base branch '${req.baseBranch}' does not exist. Choose another base under Options."
+                    else "Branch '${req.branch}' does not exist."
                 )
             Files.createDirectories(req.worktreePath.parent)
             if (remote != null) ops.addWorktree(repo, req.worktreePath, req.branch, remote, createBranch = true, track = true)

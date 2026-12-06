@@ -15,7 +15,7 @@ data class TaskGitInfo(
 
 /** Indicator in the list (DESIGN §5.2). Ordered from most to least urgent. */
 enum class TaskStatus(val label: String) {
-    NEEDS_YOU("Needs you"),
+    NEEDS_YOU("Needs attention"),
     SETUP_FAILED("Setup failed"),
     STALLED("Stalled"),
     DONE_UNREAD("Done, unread"),

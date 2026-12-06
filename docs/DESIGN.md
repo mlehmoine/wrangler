@@ -537,7 +537,7 @@ started after the change.
   show agent commands in real IDE terminal tabs.
 
 **Permissions.**
-- Default: every request becomes an inline card + "Needs you" task status (§5.2).
+- Default: every request becomes an inline card + "Needs attention" task status (§5.2).
 - Per-task permission mode (Ask / Accept edits / Bypass) when the agent exposes ACP
   session modes; Wrangler surfaces the agent's modes rather than inventing its own.
 - Wrangler never auto-approves on its own initiative. A request outstanding while the IDE is
@@ -564,7 +564,7 @@ For when you run e.g. `claude` yourself in a task's terminal.
   cache dir, outside the worktree so it never shows up in git status. Wrangler watches the
   directory. **Files, not a localhost socket (decided):** no port to manage, nothing listening
   on the network, and events written while the IDE is closed are picked up on reopen.
-  That yields Working / Needs you / Idle reliably.
+  That yields Working / Needs attention / Idle reliably.
 - *Built:* the **Watch Agents in Terminal** task action adds and removes these hooks, and
   `.claude/settings.local.json` is added to the repository's `info/exclude` when git doesn't
   already ignore it, so it never blocks Remove. The settings file is replaced atomically, and
@@ -661,7 +661,7 @@ sorted by recency, §6.1).
 
 | Indicator | Status | Meaning |
 |---|---|---|
-| 🟠 | **Needs you** | permission request, question, or error |
+| 🟠 | **Needs attention** | permission request, question, or error |
 | 🔵 | **Done, unread** | finished its turn since you last opened the chat |
 | ⚪ | **Idle** | finished, and you've seen it |
 | ◐ (animated) | **Working** | tooltip shows current activity, e.g. "Running `./gradlew test`" |
@@ -724,8 +724,8 @@ and carry on when it finishes. Over plain ACP:
 
 ### 5.4 Attention
 - IDE notification (balloon) and optional system notification when a task enters
-  **Needs you** or **Idle**, rate-limited, suppressed if that chat is focused.
-- Status bar widget: `2 need you · 3 working` (nothing when no task needs a look), click opens the tool window.
+  **Needs attention** or **Idle**, rate-limited, suppressed if that chat is focused.
+- Status bar widget: `2 need attention · 3 working` (nothing when no task needs a look), click opens the tool window.
 
 ---
 

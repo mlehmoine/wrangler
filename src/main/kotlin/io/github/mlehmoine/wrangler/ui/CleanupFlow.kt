@@ -39,7 +39,7 @@ class CleanupFlow(private val project: Project) {
         }
         if (candidates.isEmpty()) {
             ui { Messages.showInfoMessage(project, "No task is ready to clean up. Cleanup only removes tasks whose worktree is clean, " +
-                "whose agent isn't running, and whose branch is merged into its base.", "Clean Up Merged Tasks") }
+                "whose agent is not running, and whose branch is merged into its base.", "Clean Up Merged Tasks") }
             return
         }
         val dialog = ui { ConfirmDialog(candidates).takeIf { it.showAndGet() } } ?: return

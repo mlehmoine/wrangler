@@ -38,12 +38,12 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             return
         }
         try { remove(remover, sessions) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
-            ui { Messages.showErrorDialog(project, "Removing “${task.name}” failed:\n${e.message}", "Remove Task") }
+            ui { Messages.showErrorDialog(project, "Removing '${task.name}' failed:\n${e.message}", "Remove Task") }
         }
     }
 
     private suspend fun remove(remover: TaskRemover, sessions: io.github.mlehmoine.wrangler.agents.SessionManager) {
-        var check = withBackgroundProgress(project, "Checking “${task.name}” for uncommitted work") { remover.check(task) }
+        var check = withBackgroundProgress(project, "Checking '${task.name}' for uncommitted work") { remover.check(task) }
         var discard: Set<String>? = null
 
         val initial = check
@@ -77,7 +77,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             is TaskRemover.Check.RecordOnly -> {
                 val ok = ui {
                     Messages.showOkCancelDialog(project,
-                        "End task “${task.name}”? Wrangler touches no files and deletes no branch; the work stays in your checkout.",
+                        "End task '${task.name}'? Wrangler touches no files and deletes no branch; the work stays in the checkout.",
                         "Finish Task", "Finish", "Cancel", null) == Messages.OK
                 }
                 if (ok) removing { if (!agentStartedWorking()) forget(project, task) }
@@ -108,7 +108,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
      */
     private suspend fun removing(block: suspend () -> Unit) {
         if (!service.beginRemoval(task.id)) {
-            ui { Messages.showWarningDialog(project, "“${task.name}” is already being removed.", "Remove Task") }
+            ui { Messages.showWarningDialog(project, "'${task.name}' is already being removed.", "Remove Task") }
             return
         }
         try { block() } finally { service.endRemoval(task.id) }
@@ -120,7 +120,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         var runTeardown = true
         while (true) {
             val setup = SetupService.getInstance(project)
-            val result = withBackgroundProgress(project, "Removing “${task.name}”") {
+            val result = withBackgroundProgress(project, "Removing '${task.name}'") {
                 remover.remove(task, deleteBranch, discard, if (runTeardown) ({ setup.runTeardown(task) }) else null)
             }
             when (result) {
@@ -134,7 +134,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
                     val choice = ui {
                         Messages.showDialog(project,
                             "The project's teardown script ${result.reason}.\n" +
-                                "“Remove without teardown” doesn't touch your work; it only skips the project's cleanup.",
+                                "'Remove without teardown' does not touch the work; it only skips the project's cleanup.",
                             "Project Teardown", arrayOf("Retry Teardown", "Remove Without Teardown", "Cancel"), 0, Messages.getWarningIcon())
                     }
                     when (choice) { 0 -> {}; 1 -> runTeardown = false; else -> return }
@@ -160,7 +160,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
 
     private fun dirtyDialog(files: List<StatusEntry>): Int = Messages.showDialog(
         project,
-        "“${task.name}” has uncommitted work:\n\n${fileList(files)}\n\n" +
+        "'${task.name}' has uncommitted work:\n\n${fileList(files)}\n\n" +
             "Commit WIP keeps everything on branch ${task.branch}. Discard deletes these changes for good.",
         "Uncommitted Work",
         arrayOf("Commit WIP and Remove", "Discard Changes and Remove…", "Open in IDE", "Cancel"), 3, Messages.getWarningIcon(),
@@ -183,12 +183,12 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             init()
         }
         override fun createCenterPanel(): JComponent = panel {
-            row { label("Remove the worktree for “${task.name}”?") }
+            row { label("Remove the worktree for '${task.name}'?") }
             row { comment(task.worktreePath) }
             discarding?.let { files ->
                 row {
                     icon(com.intellij.icons.AllIcons.General.Warning)
-                    label("${files.size} uncommitted ${if (files.size == 1) "change" else "changes"} will be permanently deleted. This can't be undone.").bold()
+                    label("${files.size} uncommitted ${if (files.size == 1) "change" else "changes"} will be permanently deleted. This cannot be undone.").bold()
                 }
                 row { text(fileList(files).lines().joinToString("<br>") { com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(it.trim()) }) }
                 row { comment("Committed work on ${task.branch.ifEmpty { "the detached HEAD" }} is not affected.") }
@@ -208,9 +208,9 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         fun blocker(project: Project, task: TaskRecord): String? {
             val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
             return when {
-                ctx.sessions.status(task.id).busy -> "The agent is working in “${task.name}”."
-                ctx.observed.isLive(task.id) -> "${ctx.observed.liveAgent(task.id) ?: "An agent"} is running in “${task.name}”'s terminal."
-                ctx.tasks.isSetupRunning(task.id) -> "The setup script is running for “${task.name}”."
+                ctx.sessions.status(task.id).busy -> "The agent is working in '${task.name}'."
+                ctx.observed.isLive(task.id) -> "${ctx.observed.liveAgent(task.id) ?: "An agent"} is running in the terminal of '${task.name}'."
+                ctx.tasks.isSetupRunning(task.id) -> "The setup script is running for '${task.name}'."
                 else -> null
             }
         }

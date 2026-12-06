@@ -134,7 +134,7 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
         ctx.scope.launch(Dispatchers.IO) {
             // Hooks installed by an older Wrangler write somewhere else: put in the current ones.
             for (task in tasks.model.value.tasks.filter { it.observed && canWatch(it) })
-                runCatching { enable(task) }.onFailure { LOG.info("Couldn't update the hooks of ${task.name}", it) }
+                runCatching { enable(task) }.onFailure { LOG.info("Could not update the hooks of ${task.name}", it) }
             while (true) {
                 runCatching { poll(System.currentTimeMillis()) }.onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it

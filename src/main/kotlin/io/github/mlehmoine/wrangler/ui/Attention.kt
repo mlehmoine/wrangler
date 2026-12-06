@@ -94,8 +94,8 @@ class AttentionNotifier internal constructor(private val ctx: RepoContext) {
             val agent = model.agents[task.id]
             return when (status) {
                 TaskStatus.NEEDS_YOU -> agent?.error?.let { "The agent failed: $it" }
-                    ?: agent?.activity?.removePrefix("Waiting for you: ")?.let { "Needs your approval: $it" }
-                    ?: "Needs you"
+                    ?: agent?.activity?.removePrefix("Waiting for approval: ")?.let { "Needs approval: $it" }
+                    ?: "Needs attention"
                 TaskStatus.DONE_UNREAD -> agent?.lastReply?.let { "Finished: $it" } ?: "Finished its turn"
                 TaskStatus.STALLED -> "No activity for ${WranglerSettings.getInstance().state.stallMinutes} min" +
                     (agent?.activity?.let { " (last: $it)" } ?: "")
@@ -116,7 +116,7 @@ object AttentionSummary {
     fun of(statuses: Collection<TaskStatus>): String? {
         fun n(s: TaskStatus) = statuses.count { it == s }
         val parts = listOfNotNull(
-            n(TaskStatus.NEEDS_YOU).takeIf { it > 0 }?.let { "$it need${if (it == 1) "s" else ""} you" },
+            n(TaskStatus.NEEDS_YOU).takeIf { it > 0 }?.let { "$it need${if (it == 1) "s" else ""} attention" },
             n(TaskStatus.STALLED).takeIf { it > 0 }?.let { "$it stalled" },
             n(TaskStatus.DONE_UNREAD).takeIf { it > 0 }?.let { "$it done" },
             (n(TaskStatus.WORKING) + n(TaskStatus.SETTING_UP)).takeIf { it > 0 }?.let { "$it working" },

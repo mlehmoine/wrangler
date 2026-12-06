@@ -76,9 +76,9 @@ object FartImport {
     /** Runs the whole import against the IDE's own directories. */
     fun run(repos: WranglerReposState): Result? {
         val result = runCatching { importState(Path.of(PathManager.getOptionsPath()), repos, WranglerSettings.getInstance()) }
-            .onFailure { LOG.warn("Couldn't import Fart's tasks", it) }.getOrNull()
+            .onFailure { LOG.warn("Could not import Fart's tasks", it) }.getOrNull()
         if (result != null) runCatching { copyData(Path.of(PathManager.getSystemPath())) }
-            .onFailure { LOG.warn("Couldn't copy Fart's logs", it) }
+            .onFailure { LOG.warn("Could not copy Fart's logs", it) }
         return result
     }
 

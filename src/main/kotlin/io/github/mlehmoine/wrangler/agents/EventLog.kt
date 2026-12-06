@@ -29,7 +29,7 @@ class EventLog(private val dir: Path, private val legacyDir: Path? = null) {
             if (legacy != null && !Files.exists(target) && Files.isRegularFile(legacy)) Files.move(legacy, target)
             val text = coalesce(events).joinToString("") { JSON.encodeToString(AgentEvent.serializer(), it) + "\n" }
             Files.writeString(file(sessionId), text, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
-        }.onFailure { LOG.warn("Couldn't write event log for $sessionId", it) }
+        }.onFailure { LOG.warn("Could not write event log for $sessionId", it) }
     }
 
     fun delete(sessionId: String) {

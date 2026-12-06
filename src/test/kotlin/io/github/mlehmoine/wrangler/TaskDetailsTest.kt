@@ -35,21 +35,21 @@ class TaskDetailsTest {
     }
 
     @Test fun waitingForApprovalSaysOnWhat() {
-        assertEquals(Kind.WAITING to "Waiting for your approval: Edit hello.txt",
-            lines(AgentStatus(SessionState.AwaitingPermission, "Waiting for you: Edit hello.txt")).first())
+        assertEquals(Kind.WAITING to "Waiting for approval: Edit hello.txt",
+            lines(AgentStatus(SessionState.AwaitingPermission, "Waiting for approval: Edit hello.txt")).first())
     }
 
     @Test fun finishedUnreadShowsItsLastReply() {
         val l = lines(AgentStatus(SessionState.Idle, lastTurnEndedAt = now - 120_000, lastReply = "Should I also update the docs?"))
         assertEquals(listOf(
-            Kind.WAITING to "Finished 2m ago: waiting for your reply (unread)",
-            Kind.REPLY to "“Should I also update the docs?”",
+            Kind.WAITING to "Finished 2m ago: waiting for a reply (unread)",
+            Kind.REPLY to "'Should I also update the docs?'",
         ), l)
     }
 
     @Test fun readAndIdleWaitsForTheNextMessage() {
         val read = TaskRecord().apply { id = "t"; name = "x"; branch = "b"; sessionIds += "s"; lastRead = now }
-        assertEquals(Kind.WAITING to "Waiting for your next message · last turn 5m ago",
+        assertEquals(Kind.WAITING to "Waiting for the next message · last turn 5m ago",
             lines(AgentStatus(SessionState.Idle, lastTurnEndedAt = now - 300_000), t = read).first())
     }
 

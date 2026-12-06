@@ -35,12 +35,12 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
             binary.sha256?.let { expected ->
                 val actual = io.github.mlehmoine.wrangler.util.Hashes.sha256(archive)
                 if (!actual.equals(expected, ignoreCase = true))
-                    error("${agent.name} ${agent.version}: the download's checksum doesn't match the registry's (expected $expected, got $actual)")
+                    error("${agent.name} ${agent.version}: the download's checksum does not match the registry's (expected $expected, got $actual)")
             }
             val unpacked = Files.createDirectories(staging.resolve("unpacked"))
             unpack(archive, unpacked, binary.cmd)
             val staged = unpacked.resolve(binary.cmd).normalize()
-            if (!Files.isRegularFile(staged)) error("${agent.name} ${agent.version}: ${binary.cmd} isn't in the download")
+            if (!Files.isRegularFile(staged)) error("${agent.name} ${agent.version}: ${binary.cmd} is not in the download")
             // A symlink in the archive could point the command anywhere on disk.
             if (!staged.toRealPath().startsWith(unpacked.toRealPath()))
                 error("${agent.name} ${agent.version}: ${binary.cmd} links outside its install directory")
@@ -84,7 +84,7 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
         val p = ProcessBuilder("tar", "-xf", archive.toString(), "-C", into.toString()).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
         if (!p.waitFor(5, TimeUnit.MINUTES)) { p.destroyForcibly(); error("Unpacking ${archive.fileName} timed out") }
-        if (p.exitValue() != 0) error("Couldn't unpack ${archive.fileName}: ${out.trim()}")
+        if (p.exitValue() != 0) error("Could not unpack ${archive.fileName}: ${out.trim()}")
     }
 
     /** Keeps [keep] and the newest other version, which a chat started before the update may still be running. */

@@ -70,11 +70,11 @@ class DocumentFileOps(root: Path, private val project: () -> Project?) : ClientF
                     // A new file: nobody can have edited it, so its content goes straight to disk. A new document's
                     // save can come a moment later, and the agent's next shell command must see the file whole.
                     val created = VfsUtil.createDirectoryIfMissing(file.parent.toString())?.createChildData(this@DocumentFileOps, file.fileName.toString())
-                        ?: error("Couldn't create $file")
+                        ?: error("Could not create $file")
                     VfsUtil.saveText(created, text)
                     seen[file] = fingerprint(text)
                 } else {
-                    val doc = fdm.getDocument(vf) ?: error("$file isn't a text file")
+                    val doc = fdm.getDocument(vf) ?: error("$file is not a text file")
                     val before = seen[file]
                     val changed = if (before != null) before != fingerprint(doc.text) else fdm.isDocumentUnsaved(doc)
                     if (changed) error("$file has changes in the editor that you haven't seen. Read it again, then write your change.")

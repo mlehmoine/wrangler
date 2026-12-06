@@ -19,7 +19,7 @@ object AgentSignIn {
     suspend fun choose(project: Project?, request: SignInRequest, workingDir: String): AuthMethod? = withContext(Dispatchers.EDT) {
         val methods = request.methods
         val text = buildString {
-            append("${request.agentName} needs you to sign in before it can start.")
+            append("${request.agentName} requires signing in before it can start.")
             methods.filter { !it.description.isNullOrBlank() }.forEach { append("\n\n${it.name}: ${it.description}") }
         }
         val buttons = methods.map { it.name } + "Cancel"

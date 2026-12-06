@@ -111,8 +111,8 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
             withContext(Dispatchers.EDT) {
                 refresh.isEnabled = true
                 val changes = result.getOrElse {
-                    status.text = "Couldn't read the changes: ${it.message}"
-                    browser.viewer.emptyText.text = "Couldn't read the changes"
+                    status.text = "Could not read the changes: ${it.message}"
+                    browser.viewer.emptyText.text = "Could not read the changes"
                     browser.setChangesToDisplay(emptyList())
                     return@withContext
                 }
@@ -124,7 +124,7 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
                 status.text = "$n ${if (n == 1) "file" else "files"} changed $what · ${task.worktreePath}"
                 browser.viewer.emptyText.text = "No changes $what"
                 shownChanges = shown.getOrElse {
-                    status.text = "Couldn't show the changes: ${it.message}"
+                    status.text = "Could not show the changes: ${it.message}"
                     return@withContext
                 }
                 browser.setChangesToDisplay(shownChanges)

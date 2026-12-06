@@ -43,7 +43,7 @@ class AcpRegistry {
     private fun refreshInBackground() {
         if (!refreshing.compareAndSet(false, true)) return
         ApplicationManager.getApplication().executeOnPooledThread {
-            try { refresh() } catch (e: Exception) { LOG.info("Couldn't refresh the ACP Registry: ${e.message}") } finally { refreshing.set(false) }
+            try { refresh() } catch (e: Exception) { LOG.info("Could not refresh the ACP Registry: ${e.message}") } finally { refreshing.set(false) }
         }
     }
 

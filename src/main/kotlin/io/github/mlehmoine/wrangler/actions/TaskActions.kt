@@ -147,14 +147,14 @@ class ArchiveTaskAction : TaskAction() {
                 // Re-checked by the service for each task: two archived main-checkout tasks can't both come back.
                 try { service.setArchived(t.id, false) } catch (ex: IllegalStateException) {
                     val holder = service.model.value.mainCheckoutHolder
-                    Messages.showWarningDialog(e.project, "“${holder?.name}” is using the main checkout, so “${t.name}” stays archived.", "Unarchive")
+                    Messages.showWarningDialog(e.project, "'${holder?.name}' is using the main checkout, so '${t.name}' stays archived.", "Unarchive")
                 }
             }
         } else {
             // Archive stops agents, but never while one is Working (DESIGN §3.6, §3.8).
             val busy = tasks(e).filter { sessions.status(it.id).busy }
             if (busy.isNotEmpty()) {
-                Messages.showWarningDialog(e.project, "The agent is working in “${busy.first().name}”. Interrupt or stop it first.", "Archive")
+                Messages.showWarningDialog(e.project, "The agent is working in '${busy.first().name}'. Interrupt or stop it first.", "Archive")
                 return
             }
             tasks(e).forEach { sessions.stop(it.id); service.setArchived(it.id, true) }
@@ -191,7 +191,7 @@ class AdoptWorktreeAction : DumbAwareAction() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: e.toString(), "Couldn't Adopt Worktree") }
+                withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: e.toString(), "Could not Adopt Worktree") }
                 return@launch
             }
             if (runSetup) SetupService.getInstance(project).runSetup(task, explicit = true)
@@ -222,9 +222,9 @@ class WatchTerminalAgentAction : ToggleAction() {
             withContext(Dispatchers.EDT) {
                 val error = result.exceptionOrNull()
                 when {
-                    error != null -> Messages.showErrorDialog(project, "Couldn't change the hooks in ${io.github.mlehmoine.wrangler.agents.ClaudeHooks.SETTINGS}: ${error.message}", "Watch Agents in Terminal")
+                    error != null -> Messages.showErrorDialog(project, "Could not change the hooks in ${io.github.mlehmoine.wrangler.agents.ClaudeHooks.SETTINGS}: ${error.message}", "Watch Agents in Terminal")
                     state -> com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
-                        .createNotification("Watching “${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task.name)}”",
+                        .createNotification("Watching '${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task.name)}'",
                             "Claude Code started in this task's worktree now shows its status in the task list and its conversation " +
                                 "in the chat (already running? restart it to pick up the hooks). Other agents, such as Gemini CLI or " +
                                 "Codex, show as running.", com.intellij.notification.NotificationType.INFORMATION)
@@ -251,15 +251,15 @@ class ContinueInTerminalAction : TaskAction() {
         ctx.scope.launch {
             suspend fun fail(text: String) = withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, text, "Continue in Terminal") }
             val claude = io.github.mlehmoine.wrangler.agents.CommandAgent.resolve("claude")
-                ?: return@launch fail("Claude Code's command, claude, isn't on your shell PATH. Install Claude Code, then try again.")
+                ?: return@launch fail("Claude Code's command, claude, is not on the shell PATH. Install Claude Code, then try again.")
             // The id comes from the agent and goes on a command line: only what a session id looks like.
-            val id = task.sessionIds.last().takeIf { SESSION_ID.matches(it) } ?: return@launch fail("This chat's session id can't be resumed in a terminal.")
+            val id = task.sessionIds.last().takeIf { SESSION_ID.matches(it) } ?: return@launch fail("This chat's session id cannot be resumed in a terminal.")
             if (io.github.mlehmoine.wrangler.agents.ClaudeSessions.transcript(id) == null)
-                return@launch fail("Claude Code has no saved transcript for this chat's session, so claude --resume can't continue it. " +
+                return@launch fail("Claude Code has no saved transcript for this chat's session, so claude --resume cannot continue it. " +
                     "(This happens after a plan is accepted with a fresh context.)")
             if (ctx.sessions.status(task.id).busy) {
                 val stop = withContext(Dispatchers.EDT) {
-                    Messages.showYesNoDialog(project, "The agent is working in “${task.name}”. Stop it and continue in the terminal?",
+                    Messages.showYesNoDialog(project, "The agent is working in '${task.name}'. Stop it and continue in the terminal?",
                         "Continue in Terminal", "Stop and Continue", "Cancel", Messages.getQuestionIcon()) == Messages.YES
                 }
                 if (!stop) return@launch
@@ -372,8 +372,8 @@ class DeleteFolderAction : FolderAction() {
         val f = e.getData(WranglerDataKeys.FOLDER) ?: return
         val service = TaskService.getInstance(e.project!!)
         val n = service.model.value.tasks.count { it.folderId == f.id }
-        val msg = if (n == 0) "Delete folder “${f.name}”?"
-        else "Delete folder “${f.name}”? Its $n task${if (n == 1) "" else "s"} will move to ungrouped; no tasks are removed."
+        val msg = if (n == 0) "Delete folder '${f.name}'?"
+        else "Delete folder '${f.name}'? Its $n task${if (n == 1) "" else "s"} will move to ungrouped; no tasks are removed."
         if (Messages.showOkCancelDialog(e.project, msg, "Delete Folder", "Delete", "Cancel", null) == Messages.OK) service.deleteFolder(f.id)
     }
 }

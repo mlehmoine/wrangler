@@ -81,12 +81,12 @@ class TaskRemover(
             if (discard == null && status.hasUncommittedWork) return Result.Changed("Worktree has uncommitted changes", status.entries)
             if (discard != null) {
                 val unseen = status.entries.filter { it.path !in discard }
-                if (unseen.isNotEmpty()) return Result.Changed("Files changed since you agreed to discard the changes", unseen)
+                if (unseen.isNotEmpty()) return Result.Changed("Files changed after discarding them was confirmed", unseen)
             }
             // --force (discarding, or for submodules below) deletes the submodules' repositories too: never while one
             // holds history that exists nowhere else. The user agreed to lose files, not commits or stashes.
             val local = ops.submodulesWithLocalWork(wt)
-            if (local == null) return Result.Changed("Couldn't check the worktree's submodules for unsaved work", emptyList())
+            if (local == null) return Result.Changed("Could not check the worktree's submodules for unsaved work", emptyList())
             if (local.isNotEmpty())
                 return Result.Changed("These submodules have stashes or commits that no remote has; push or drop them first: ${local.joinToString()}", emptyList())
             if (teardown != null) {

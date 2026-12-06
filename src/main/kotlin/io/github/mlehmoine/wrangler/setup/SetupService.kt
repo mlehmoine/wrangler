@@ -41,15 +41,15 @@ class SetupService internal constructor(private val ctx: RepoContext) {
      */
     suspend fun runSetup(task: TaskRecord, explicit: Boolean = false): Boolean {
         if (tasks.isRemoving(task.id)) {
-            if (explicit) notify(task, "Setup didn't run: “${task.name}” is being removed.", NotificationType.INFORMATION)
+            if (explicit) notify(task, "Setup did not run: '${task.name}' is being removed.", NotificationType.INFORMATION)
             return false
         }
         if (task.mainCheckout) {
-            if (explicit) notify(task, "“${task.name}” works in the main checkout, which has no setup step.", NotificationType.INFORMATION)
+            if (explicit) notify(task, "'${task.name}' works in the main checkout, which has no setup step.", NotificationType.INFORMATION)
             return true
         }
         val repo = tasks.repoRoot() ?: run {
-            if (explicit) notify(task, "Setup didn't run for “${task.name}”: Wrangler couldn't find its repository.")
+            if (explicit) notify(task, "Setup did not run for '${task.name}': Wrangler could not find its repository.")
             return false
         }
         val config = tasks.config(repo)
@@ -57,22 +57,22 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             tasks.updateTask(task.id, touch = false) { if (setup != SetupState.RUNNING) setup = SetupState.SKIPPED }
             // An invalid .wrangler.json is always reported: otherwise the agent starts in a worktree that was never set up.
             val invalid = configError(repo)
-            if (explicit || invalid != null) notify(task, "Setup didn't run for “${task.name}”: " + (invalid ?: whyNoScript(repo)))
+            if (explicit || invalid != null) notify(task, "Setup did not run for '${task.name}': " + (invalid ?: whyNoScript(repo)))
             return true
         }
         when (val permission = permission(command, task, repo, config)) {
             Permission.ALLOWED -> {}
             else -> {
                 tasks.updateTask(task.id, touch = false) { if (setup != SetupState.RUNNING) setup = SetupState.SKIPPED }
-                if (explicit) notify(task, "Setup didn't run for “${task.name}”: " + when (permission) {
-                    Permission.UNTRUSTED -> "the project isn't trusted, and Wrangler runs repository scripts only in trusted projects."
-                    else -> "you chose not to run ${command.argv.joinToString(" ")}."
+                if (explicit) notify(task, "Setup did not run for '${task.name}': " + when (permission) {
+                    Permission.UNTRUSTED -> "the project is not trusted, and Wrangler runs repository scripts only in trusted projects."
+                    else -> "running ${command.argv.joinToString(" ")} was declined."
                 })
                 return true
             }
         }
         if (!tasks.claimSetup(task.id)) {
-            if (explicit && tasks.model.value.task(task.id) != null && !tasks.isRemoving(task.id)) notify(task, "Setup is already running for “${task.name}”.", NotificationType.INFORMATION)
+            if (explicit && tasks.model.value.task(task.id) != null && !tasks.isRemoving(task.id)) notify(task, "Setup is already running for '${task.name}'.", NotificationType.INFORMATION)
             return false
         }
         val result = try {
@@ -86,10 +86,10 @@ class SetupService internal constructor(private val ctx: RepoContext) {
             setup = if (result.success) SetupState.OK else SetupState.FAILED
             if (result.success) info = result.info.toMutableMap()
         }
-        if (!result.success) notify(task, "Setup for “${task.name}” ${describe(result)}." +
-            (missingScript(command, repo)?.let { " $it doesn't exist in the main checkout." } ?: "") +
+        if (!result.success) notify(task, "Setup for '${task.name}' ${describe(result)}." +
+            (missingScript(command, repo)?.let { " $it does not exist in the main checkout." } ?: "") +
             " Log: ${logFile(task, ScriptContext.Event.SETUP)}")
-        else if (explicit) notify(task, "Setup finished for “${task.name}”." +
+        else if (explicit) notify(task, "Setup finished for '${task.name}'." +
             (result.info.takeIf { it.isNotEmpty() }?.let { " Reported: " + it.entries.joinToString(", ") { (k, v) -> "$k=$v" } } ?: ""),
             NotificationType.INFORMATION)
         return result.success
@@ -122,13 +122,13 @@ class SetupService internal constructor(private val ctx: RepoContext) {
      */
     suspend fun runTeardown(task: TaskRecord): String? {
         if (task.mainCheckout || task.setup !in setOf(SetupState.OK, SetupState.FAILED)) return null
-        val repo = tasks.repoRoot() ?: return "didn't run: Wrangler couldn't find the repository"
+        val repo = tasks.repoRoot() ?: return "did not run: Wrangler could not find the repository"
         val config = tasks.config(repo)
-        val command = tasks.teardownCommand(config) ?: return configError(repo)?.let { "didn't run: $it" }
+        val command = tasks.teardownCommand(config) ?: return configError(repo)?.let { "did not run: $it" }
         when (permission(command, task, repo, config)) {
             Permission.ALLOWED -> {}
-            Permission.UNTRUSTED -> return "didn't run: the project isn't trusted"
-            Permission.DECLINED -> return "didn't run: you chose not to run it"
+            Permission.UNTRUSTED -> return "did not run: the project is not trusted"
+            Permission.DECLINED -> return "did not run: running it was declined"
         }
         val result = run(task, command, ScriptContext.Event.TEARDOWN, repo)
         return if (result.success) null else describe(result)
@@ -199,7 +199,7 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         val project = ctx.projectFor(task.worktreePath)
         if (event != ScriptContext.Event.SETUP || project == null) return block()
         return try {
-            com.intellij.platform.ide.progress.withBackgroundProgress(project, "Setting up “${task.name}”", cancellable = true) { block() }
+            com.intellij.platform.ide.progress.withBackgroundProgress(project, "Setting up '${task.name}'", cancellable = true) { block() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // Still active: only the progress was cancelled, by the user. Otherwise this coroutine itself is.
             if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) throw e
@@ -221,14 +221,14 @@ class SetupService internal constructor(private val ctx: RepoContext) {
         if (!TrustedProjects.isProjectTrusted(project)) return Permission.UNTRUSTED
         val key = approvalKey(command, repo, Path.of(task.worktreePath))
         if (tasks.isScriptApproved(key)) return Permission.ALLOWED
-        val source = if (command == config.setup || command == config.teardown) "the repository (${config.fileName})" else "your Wrangler settings"
+        val source = if (command == config.setup || command == config.teardown) "the repository (${config.fileName})" else "the Wrangler settings"
         val ok = withContext(Dispatchers.EDT) {
             Messages.showYesNoDialog(
                 project,
                 "This project asks Wrangler to run a worktree script:\n\n  ${command.argv.joinToString(" ")}\n\n" +
-                    "It comes from $source and will run with your permissions. Allow?",
+                    "It comes from $source and will run with full user permissions. Allow?",
                 "Run Project Script?",
-                "Allow", "Don't Run", Messages.getWarningIcon(),
+                "Allow", "Do not Run", Messages.getWarningIcon(),
             ) == Messages.YES
         }
         if (ok) tasks.approveScript(key)

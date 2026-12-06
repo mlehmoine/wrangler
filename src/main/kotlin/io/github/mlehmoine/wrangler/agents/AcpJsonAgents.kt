@@ -52,7 +52,7 @@ class AcpJsonAgent(val name: String, val command: AcpCommand) : CommandAgent() {
 
     override fun availability(): Availability =
         if (exe() != null) Availability.Available
-        else Availability.Unavailable("“$name” in ~/.jetbrains/acp.json: command not found: ${command.command}")
+        else Availability.Unavailable("'$name' in ~/.jetbrains/acp.json: command not found: ${command.command}")
 
     override fun command(progress: (String) -> Unit): AcpCommand =
         command.copy(command = (exe() ?: error((availability() as Availability.Unavailable).reason)).toString())

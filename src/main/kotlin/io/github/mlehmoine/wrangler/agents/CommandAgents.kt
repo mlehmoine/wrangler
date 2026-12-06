@@ -64,11 +64,11 @@ class RegistryAgentAdapter(val registryId: String, private val registry: () -> R
 
     override fun availability(): Availability {
         val agent = registry() ?: return Availability.Unavailable(
-            "“$registryId” isn't in the ACP Registry list Wrangler has. Check your connection, or refresh the list in Settings → Tools → Wrangler → Agents.")
+            "'$registryId' is not in the ACP Registry list Wrangler has. Check the network connection, or refresh the list in Settings → Tools → Wrangler → Agents.")
         return when (agent.kinds().firstOrNull { it == "binary" || runtime(it) != null }) {
             null -> Availability.Unavailable(when {
-                agent.npx != null -> "${agent.name} runs with Node.js, but npx wasn't found on your shell PATH. Install Node.js 18 or later."
-                agent.uvx != null -> "${agent.name} runs with uv, but uvx wasn't found on your shell PATH. Install uv (https://docs.astral.sh/uv/)."
+                agent.npx != null -> "${agent.name} runs with Node.js, but npx was not found on the shell PATH. Install Node.js 18 or later."
+                agent.uvx != null -> "${agent.name} runs with uv, but uvx was not found on the shell PATH. Install uv (https://docs.astral.sh/uv/)."
                 else -> "${agent.name} has no download for this platform (${Platform.current()})."
             })
             else -> Availability.Available
@@ -106,7 +106,7 @@ class CustomAgentAdapter(private val bean: WranglerSettings.CustomAgentBean) : C
 
     override fun availability(): Availability =
         if (exe() != null) Availability.Available
-        else Availability.Unavailable("“${bean.name}”: command not found: ${bean.command}. Check it in Settings → Tools → Wrangler → Agents.")
+        else Availability.Unavailable("'${bean.name}': command not found: ${bean.command}. Check it in Settings → Tools → Wrangler → Agents.")
 
     override fun command(progress: (String) -> Unit): AcpCommand =
         AcpCommand((exe() ?: error((availability() as Availability.Unavailable).reason)).toString(), bean.args, bean.env)

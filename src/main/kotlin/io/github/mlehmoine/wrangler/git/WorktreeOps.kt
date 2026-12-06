@@ -172,7 +172,7 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
          */
         fun isSafeRef(ref: String) = ref.isNotEmpty() && !ref.startsWith("-")
 
-        fun requireRef(ref: String) = require(isSafeRef(ref)) { "“$ref” isn't a valid branch or ref name." }
+        fun requireRef(ref: String) = require(isSafeRef(ref)) { "'$ref' is not a valid branch or ref name." }
     }
 }
 

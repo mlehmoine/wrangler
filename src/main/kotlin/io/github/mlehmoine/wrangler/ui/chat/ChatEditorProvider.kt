@@ -23,7 +23,7 @@ import javax.swing.SwingConstants
 /** Shown in place of the chat when it can't be created, so the IDE stays usable. */
 class ChatErrorEditor(private val file: VirtualFile, error: Throwable) : UserDataHolderBase(), FileEditor {
     private val label = JBLabel(
-        "<html><b>The Wrangler chat couldn't open.</b><br><br>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(error.toString())}" +
+        "<html><b>The Wrangler chat could not open.</b><br><br>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(error.toString())}" +
             "<br><br>Details are in the IDE log (Help → Show Log).</html>",
         SwingConstants.CENTER,
     ).apply { border = JBUI.Borders.empty(24) }
@@ -49,7 +49,7 @@ class ChatEditorProvider : FileEditorProvider, DumbAware {
         ChatEditor(project, file as ChatVirtualFile)
     } catch (e: Throwable) {
         if (e is com.intellij.openapi.progress.ProcessCanceledException) throw e
-        logger<ChatEditorProvider>().error("Couldn't create the Wrangler chat editor", e)
+        logger<ChatEditorProvider>().error("Could not create the Wrangler chat editor", e)
         ChatErrorEditor(file, e)
     }
     override fun getEditorTypeId() = "wrangler-chat"

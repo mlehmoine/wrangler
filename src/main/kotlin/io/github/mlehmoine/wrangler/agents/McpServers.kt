@@ -69,7 +69,7 @@ object McpConfig {
 
     /** Throws when the file isn't valid JSON; entries it can't use are skipped. With [env] null, `${VAR}`s are kept as written. */
     fun parse(text: String, env: Map<String, String>?): List<McpServer> {
-        val root = JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error("$FILE_NAME isn't a JSON object")
+        val root = JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error("$FILE_NAME is not a JSON object")
         val servers = root["mcpServers"] as? JsonObject ?: return emptyList()
         return servers.mapNotNull { (name, value) ->
             val o = value as? JsonObject ?: return@mapNotNull null

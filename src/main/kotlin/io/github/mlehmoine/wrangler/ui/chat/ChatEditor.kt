@@ -311,12 +311,12 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             })
         } ?: ""
         accountLabel.foreground = if (s.account?.let { it.subscription && it.authenticated } == false) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getContextHelpForeground()
-        accountLabel.toolTipText = s.account?.let { if (it.subscription) "Using your Claude subscription login" else "Not using a Claude subscription: usage may be billed to an API key" }
+        accountLabel.toolTipText = s.account?.let { if (it.subscription) "Using a Claude subscription login" else "Not using a Claude subscription: usage may be billed to an API key" }
         statusLabel.text = when (val st = s.session) {
             SessionState.NotStarted -> "Not started"
             SessionState.Starting -> "Starting…"
             SessionState.Working -> "Working"
-            SessionState.AwaitingPermission -> "Needs you"
+            SessionState.AwaitingPermission -> "Needs attention"
             SessionState.Idle -> "Idle"
             is SessionState.Ended -> "Agent ${st.reason.name.lowercase()}"
         } + (s.usage?.let { "  ·  ${"%,d".format(it.usedTokens)} tokens" + (it.cost?.let { c -> " · $c" } ?: "") } ?: "")
@@ -339,7 +339,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         val parts = mutableListOf(t.branch.ifEmpty { "(detached)" })
         t.ticketId?.let { parts += it }
         t.info.forEach { (k, v) -> parts += "$k=$v" }
-        chatState.value.title?.let { parts += "“$it”" }
+        chatState.value.title?.let { parts += "'$it'" }
         subtitle.text = io.github.mlehmoine.wrangler.ui.Html.plain(parts.joinToString("  ·  "))
         subtitle.toolTipText = t.worktreePath
         ChatFiles.getInstance(project).updatePresentation(taskId)
