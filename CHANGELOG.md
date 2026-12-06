@@ -9,7 +9,7 @@
 - A task's setup script output streams into a card at the top of its chat, and stays there after a restart.
 - **Stalled** status: a working agent that has sent nothing for 10 minutes (configurable, or off) is flagged in the task list.
 - Notifications when a task needs you, finishes its turn, or stalls; not for the chat you're looking at, and optionally as system notifications while the IDE is in the background.
-- Status bar widget: `Wrangler: 2 need you · 3 working`; click to show the task list.
+- Status bar widget: `2 need you · 3 working` (empty when no task needs a look); click to show the task list.
 - **Watch Agents in Terminal** (task menu): Claude Code you start yourself in a task's worktree reports its status, plan and last reply to the task list, through hooks in the worktree's `.claude/settings.local.json`, and its conversation shows read-only in the task's chat. Other agents (Gemini CLI, Codex, OpenCode, Aider and more) show as running (not on Windows).
 - **Continue in Terminal** and **Take Over in Chat** (task menu): move a Claude Code session between the chat and `claude --resume` in a terminal, history included.
 - Starting a chat's agent while an agent runs in the task's terminal asks first.
