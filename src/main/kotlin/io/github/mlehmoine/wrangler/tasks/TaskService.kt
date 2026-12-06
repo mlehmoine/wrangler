@@ -4,6 +4,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import io.github.mlehmoine.wrangler.agents.AgentStatus
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.git.BranchTemplate
 import io.github.mlehmoine.wrangler.git.GitCli
 import io.github.mlehmoine.wrangler.git.WorktreeInfo
@@ -124,30 +125,30 @@ class TaskService internal constructor(private val ctx: RepoContext) {
     // ---- Task lifecycle ------------------------------------------------------------------
 
     suspend fun createTask(req: CreateTaskRequest): TaskRecord {
-        val repo = requireNotNull(repoRoot()) { "Project is not a git repository" }
+        val repo = requireNotNull(repoRoot()) { WranglerBundle.message("taskService.notGitRepo") }
         val isMain = req.worktreePath == null
-        if (isMain) check(_model.value.mainCheckoutHolder == null) { "Another task is using the main checkout" }   // re-checked when added
+        if (isMain) check(_model.value.mainCheckoutHolder == null) { WranglerBundle.message("taskService.mainCheckoutBusy") }   // re-checked when added
 
         val existing = req.existingWorktree
         if (existing != null) {
             // Re-check: the worktree may have been removed or adopted since the dialog opened.
             val current = unmanagedWorktrees(repo).firstOrNull { normalize(it.path) == normalize(existing.path) }
-                ?: throw IllegalStateException("${existing.path} is no longer an unmanaged worktree of this repository.")
-            check(!current.prunable) { "${existing.path} is missing on disk (git reports it as prunable)." }
+                ?: throw IllegalStateException(WranglerBundle.message("taskService.notUnmanaged", existing.path))
+            check(!current.prunable) { WranglerBundle.message("taskService.prunable", existing.path) }
         } else if (isMain) {
             if (req.createBranch) ops.switchToNewBranch(repo, req.branch)
         } else {
             ops.fetchBaseIfRemote(repo, req.baseBranch)
             if (!ops.hasCommits(repo))
-                throw IllegalStateException("This repository has no commits yet, so there is nothing to branch from. Make a first commit, then try again.")
+                throw IllegalStateException(WranglerBundle.message("taskService.noCommits"))
             // "Use existing branch" for one that exists only on a remote: a local branch tracking it.
             val remote = if (req.createBranch || ops.hasLocalBranch(repo, req.branch)) null
                 else ops.remoteBranches(repo).firstOrNull { it.substringAfter('/') == req.branch }
             val startPoint = remote ?: if (req.createBranch) req.baseBranch else req.branch
             if (!ops.resolvesToCommit(repo, startPoint))
                 throw IllegalStateException(
-                    if (req.createBranch) "Base branch “${req.baseBranch}” doesn't exist. Choose another base under Options."
-                    else "Branch “${req.branch}” doesn't exist."
+                    if (req.createBranch) WranglerBundle.message("taskService.noBaseBranch", req.baseBranch)
+                    else WranglerBundle.message("taskService.noBranch", req.branch)
                 )
             Files.createDirectories(req.worktreePath.parent)
             if (remote != null) ops.addWorktree(repo, req.worktreePath, req.branch, remote, createBranch = true, track = true)
@@ -174,8 +175,8 @@ class TaskService internal constructor(private val ctx: RepoContext) {
             setup = if (isMain) SetupState.SKIPPED else SetupState.NONE
         }
         mutate {
-            if (isMain) check(state.tasks.none { it.mainCheckout && !it.archived }) { "Another task is using the main checkout" }
-            if (existing != null) check(!tracks(existing.path)) { "${existing.path} is already a task." }
+            if (isMain) check(state.tasks.none { it.mainCheckout && !it.archived }) { WranglerBundle.message("taskService.mainCheckoutBusy") }
+            if (existing != null) check(!tracks(existing.path)) { WranglerBundle.message("taskService.alreadyTask", existing.path) }
             if (!isMain) task.taskNumber = nextTaskNumber()
             state.tasks += task
             state.lastFolderId = req.folderId
@@ -221,7 +222,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
     fun setArchived(id: String, archived: Boolean) = mutate {
         val task = state.tasks.firstOrNull { it.id == id } ?: return@mutate
         if (!archived && task.mainCheckout)
-            check(state.tasks.none { it.id != id && it.mainCheckout && !it.archived }) { "Another task is using the main checkout." }
+            check(state.tasks.none { it.id != id && it.mainCheckout && !it.archived }) { WranglerBundle.message("taskService.mainCheckoutBusyUnarchive") }
         task.archived = archived
         task.lastUpdated = System.currentTimeMillis()
     }
@@ -262,7 +263,7 @@ class TaskService internal constructor(private val ctx: RepoContext) {
             lastRead = lastUpdated
         }
         mutate {
-            check(!tracks(wt.path)) { "${wt.path} is already a task." }
+            check(!tracks(wt.path)) { WranglerBundle.message("taskService.alreadyTask", wt.path) }
             task.taskNumber = nextTaskNumber(); state.tasks += task
         }
         refreshGit()
@@ -343,18 +344,20 @@ class TaskService internal constructor(private val ctx: RepoContext) {
             val dirExists = Files.isDirectory(Path.of(task.worktreePath))
             if (!task.mainCheckout) {
                 when {
-                    !dirExists -> warnings += "Worktree directory is missing"
-                    wt == null -> warnings += "Not registered as a git worktree"
+                    !dirExists -> warnings += WranglerBundle.message("taskService.warning.dirMissing")
+                    wt == null -> warnings += WranglerBundle.message("taskService.warning.notRegistered")
                 }
-                if (wt?.locked == true) warnings += "Worktree is locked" + (wt.lockedReason?.let { ": $it" } ?: "")
-                if (wt?.prunable == true) warnings += "Worktree is prunable"
+                if (wt?.locked == true) warnings += wt.lockedReason?.let { WranglerBundle.message("taskService.warning.lockedReason", it) }
+                    ?: WranglerBundle.message("taskService.warning.locked")
+                if (wt?.prunable == true) warnings += WranglerBundle.message("taskService.warning.prunable")
                 if (wt != null && wt.branch.orEmpty() != task.branch) {
-                    warnings += if (wt.branch == null) "HEAD is detached (expected ${task.branch})"
-                    else "Branch changed: ${task.branch} → ${wt.branch}"
+                    warnings += if (wt.branch == null) WranglerBundle.message("taskService.warning.detached", task.branch)
+                    else WranglerBundle.message("taskService.warning.branchChanged", task.branch, wt.branch.orEmpty())
                 }
             } else {
                 val current = ops.currentBranch(repo)
-                if (current != task.branch) warnings += "Branch changed: ${task.branch} → ${current ?: "detached"}"
+                if (current != task.branch) warnings += WranglerBundle.message("taskService.warning.branchChanged", task.branch,
+                    current ?: WranglerBundle.message("taskService.warning.detachedBranch"))
             }
             val status = if (dirExists) runCatching { ops.status(Path.of(task.worktreePath)) }.getOrNull() else null
             val ab = if (dirExists && task.branch.isNotBlank() && task.baseBranch.isNotBlank())

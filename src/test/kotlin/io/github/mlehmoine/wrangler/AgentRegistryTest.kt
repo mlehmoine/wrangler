@@ -236,7 +236,7 @@ class AgentRegistryTest {
         for ((pick, expected) in listOf<Pair<(List<AuthMethod>) -> AuthMethod?, String>>(
             { m: List<AuthMethod> -> m[1] } to "in the terminal",
             { m: List<AuthMethod> -> m[2] } to "GEMINI_API_KEY",
-            { _: List<AuthMethod> -> null } to "needs you to sign in",
+            { _: List<AuthMethod> -> null } to "requires signing in",
         )) {
             val agent = signInAgent().also { it.run() }
             val e = assertFailsWith<SignInNeeded> {

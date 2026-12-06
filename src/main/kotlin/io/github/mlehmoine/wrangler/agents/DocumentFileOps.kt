@@ -9,6 +9,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
+import io.github.mlehmoine.wrangler.WranglerBundle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
@@ -63,18 +64,18 @@ class DocumentFileOps(root: Path, private val project: () -> Project?) : ClientF
         }
         withContext(Dispatchers.EDT) {
             LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)
-            WriteCommandAction.writeCommandAction(project).withName("Agent: edit ${file.fileName}").run<Exception> {
+            WriteCommandAction.writeCommandAction(project).withName(WranglerBundle.message("documentFileOps.command.edit", file.fileName.toString())).run<Exception> {
                 val fdm = FileDocumentManager.getInstance()
                 val vf = LocalFileSystem.getInstance().findFileByNioFile(file)
                 if (vf == null) {
                     // A new file: nobody can have edited it, so its content goes straight to disk. A new document's
                     // save can come a moment later, and the agent's next shell command must see the file whole.
                     val created = VfsUtil.createDirectoryIfMissing(file.parent.toString())?.createChildData(this@DocumentFileOps, file.fileName.toString())
-                        ?: error("Couldn't create $file")
+                        ?: error("Could not create $file")
                     VfsUtil.saveText(created, text)
                     seen[file] = fingerprint(text)
                 } else {
-                    val doc = fdm.getDocument(vf) ?: error("$file isn't a text file")
+                    val doc = fdm.getDocument(vf) ?: error("$file is not a text file")
                     val before = seen[file]
                     val changed = if (before != null) before != fingerprint(doc.text) else fdm.isDocumentUnsaved(doc)
                     if (changed) error("$file has changes in the editor that you haven't seen. Read it again, then write your change.")

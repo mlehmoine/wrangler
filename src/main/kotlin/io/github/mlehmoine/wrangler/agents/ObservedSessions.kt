@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.agents
 
 import com.intellij.openapi.diagnostic.logger
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.git.GitCli
 import io.github.mlehmoine.wrangler.repo.RepoContext
 import io.github.mlehmoine.wrangler.settings.WranglerSettings
@@ -53,7 +54,7 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
 
     /** Adds the hooks to the worktree and starts watching. Throws with a message for the user when it can't. */
     suspend fun enable(task: TaskRecord) = withContext(Dispatchers.IO) {
-        require(canWatch(task)) { "Only tasks with their own worktree can be watched." }
+        require(canWatch(task)) { WranglerBundle.message("observedSessions.error.noWorktree") }
         val worktree = Path.of(task.worktreePath)
         val inbox = inbox(task.id)
         Files.createDirectories(inbox)
@@ -93,7 +94,7 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
         val real = worktree.toRealPath()
         var existing: Path? = settings
         while (existing != null && !Files.exists(existing, java.nio.file.LinkOption.NOFOLLOW_LINKS)) existing = existing.parent
-        require(existing != null && existing.toRealPath().startsWith(real)) { "${ClaudeHooks.SETTINGS} leads outside the worktree." }
+        require(existing != null && existing.toRealPath().startsWith(real)) { WranglerBundle.message("observedSessions.error.settingsOutside", ClaudeHooks.SETTINGS) }
         return settings
     }
 
@@ -134,7 +135,7 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
         ctx.scope.launch(Dispatchers.IO) {
             // Hooks installed by an older Wrangler write somewhere else: put in the current ones.
             for (task in tasks.model.value.tasks.filter { it.observed && canWatch(it) })
-                runCatching { enable(task) }.onFailure { LOG.info("Couldn't update the hooks of ${task.name}", it) }
+                runCatching { enable(task) }.onFailure { LOG.info("Could not update the hooks of ${task.name}", it) }
             while (true) {
                 runCatching { poll(System.currentTimeMillis()) }.onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
@@ -183,7 +184,7 @@ class ObservedSessions internal constructor(private val ctx: RepoContext) {
                 val stalled = stallMinutes > 0 && w.state.state is SessionState.Working &&
                     now - (w.state.lastEventAt ?: now) >= stallMinutes * 60_000L
                 val status = if (hooks) w.state.toStatus(w.lastReply, stalled)
-                    else AgentStatus(SessionState.Idle, activity = "${w.process} is running in the terminal", observed = true, terminalAgent = w.process, processOnly = true)
+                    else AgentStatus(SessionState.Idle, activity = WranglerBundle.message("observedSessions.status.processRunning", w.process.orEmpty()), observed = true, terminalAgent = w.process, processOnly = true)
                 if (tasks.model.value.agents[task.id] != status) tasks.setAgentStatus(task.id, status)
                 if (w.state.lastEventAt != before.lastEventAt) tasks.updateTask(task.id) {}
                 w.publishing = true

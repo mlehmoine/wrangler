@@ -55,8 +55,8 @@ class AttentionAndObservedTest {
 
     @Test fun statusBarSummary() {
         assertNull(AttentionSummary.of(listOf(TaskStatus.IDLE, TaskStatus.NO_AGENT)))
-        assertEquals("1 needs you · 3 working", AttentionSummary.of(listOf(TaskStatus.NEEDS_YOU, TaskStatus.WORKING, TaskStatus.WORKING, TaskStatus.SETTING_UP)))
-        assertEquals("2 need you · 1 stalled · 1 done",
+        assertEquals("1 needs attention · 3 working", AttentionSummary.of(listOf(TaskStatus.NEEDS_YOU, TaskStatus.WORKING, TaskStatus.WORKING, TaskStatus.SETTING_UP)))
+        assertEquals("2 need attention · 1 stalled · 1 done",
             AttentionSummary.of(listOf(TaskStatus.NEEDS_YOU, TaskStatus.NEEDS_YOU, TaskStatus.STALLED, TaskStatus.DONE_UNREAD)))
     }
 

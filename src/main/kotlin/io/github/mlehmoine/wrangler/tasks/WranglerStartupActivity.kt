@@ -5,6 +5,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import io.github.mlehmoine.wrangler.git.changes
 import io.github.mlehmoine.wrangler.repo.WranglerProject
+import io.github.mlehmoine.wrangler.WranglerBundle
 import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryChangeListener
 import kotlinx.coroutines.delay
@@ -91,14 +92,14 @@ class WranglerStartupActivity : ProjectActivity {
         val fartOn = io.github.mlehmoine.wrangler.repo.FartImport.fartEnabled() && !fartWarned.getAndSet(true)
         if (imported == null && !fartOn) return
         val text = buildString {
-            if (imported != null) append("Imported ${imported.tasks} task(s) from Fart. Worktrees stay where they are.")
+            if (imported != null) append(WranglerBundle.message("wranglerStartupActivity.fartImported", imported.tasks.toString()))
             if (fartOn) {
                 if (isNotEmpty()) append(" ")
-                append("The Fart plugin is still enabled: disable or uninstall it, since both plugins manage the same worktrees.")
+                append(WranglerBundle.message("wranglerStartupActivity.fartStillEnabled"))
             }
         }
         com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
-            .createNotification("Wrangler", text,
+            .createNotification(WranglerBundle.message("wranglerStartupActivity.notification.title"), text,
                 if (fartOn) com.intellij.notification.NotificationType.WARNING else com.intellij.notification.NotificationType.INFORMATION)
             .notify(project)
     }

@@ -6,6 +6,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.ui.Messages
 import io.github.mlehmoine.wrangler.tasks.TaskRecord
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.tasks.TaskService
 import kotlinx.coroutines.launch
 import org.jetbrains.plugins.terminal.TerminalToolWindowManager
@@ -22,7 +23,7 @@ object WranglerActions {
         if (task.mainCheckout) return
         val path = Path.of(task.worktreePath)
         if (!Files.isDirectory(path)) {
-            Messages.showErrorDialog(project, "The worktree directory no longer exists:\n$path", "Open in IDE")
+            Messages.showErrorDialog(project, WranglerBundle.message("wranglerActions.openInIde.missing", path.toString()), WranglerBundle.message("wranglerActions.openInIde.title"))
             return
         }
         val real = path.toRealPath()

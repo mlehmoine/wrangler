@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.agents
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringList
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringMap
 import kotlinx.serialization.json.JsonArray
@@ -69,7 +70,7 @@ object McpConfig {
 
     /** Throws when the file isn't valid JSON; entries it can't use are skipped. With [env] null, `${VAR}`s are kept as written. */
     fun parse(text: String, env: Map<String, String>?): List<McpServer> {
-        val root = JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error("$FILE_NAME isn't a JSON object")
+        val root = JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error(WranglerBundle.message("mcpServers.error.notObject", FILE_NAME))
         val servers = root["mcpServers"] as? JsonObject ?: return emptyList()
         return servers.mapNotNull { (name, value) ->
             val o = value as? JsonObject ?: return@mapNotNull null

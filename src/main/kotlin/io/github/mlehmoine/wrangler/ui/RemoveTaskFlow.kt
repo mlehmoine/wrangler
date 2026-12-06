@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
@@ -34,16 +35,16 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         val remover = TaskRemover(repo, service.ops)
         val sessions = io.github.mlehmoine.wrangler.agents.SessionManager.getInstance(project)
         blocker(project, task)?.let { why ->   // DESIGN §3.6 rule 3
-            ui { Messages.showWarningDialog(project, "$why Remove the task once it has stopped.", "Remove Task") }
+            ui { Messages.showWarningDialog(project, WranglerBundle.message("removeTaskFlow.blocked", why), WranglerBundle.message("removeTaskFlow.title")) }
             return
         }
         try { remove(remover, sessions) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
-            ui { Messages.showErrorDialog(project, "Removing “${task.name}” failed:\n${e.message}", "Remove Task") }
+            ui { Messages.showErrorDialog(project, WranglerBundle.message("removeTaskFlow.failed", task.name, e.message.orEmpty()), WranglerBundle.message("removeTaskFlow.title")) }
         }
     }
 
     private suspend fun remove(remover: TaskRemover, sessions: io.github.mlehmoine.wrangler.agents.SessionManager) {
-        var check = withBackgroundProgress(project, "Checking “${task.name}” for uncommitted work") { remover.check(task) }
+        var check = withBackgroundProgress(project, WranglerBundle.message("removeTaskFlow.progress.checking", task.name)) { remover.check(task) }
         var discard: Set<String>? = null
 
         val initial = check
@@ -51,22 +52,21 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             when (ui { dirtyDialog(initial.files) }) {
                 0 -> {
                     val committed = runCatching {
-                        withBackgroundProgress(project, "Committing WIP") { remover.commitWip(task) }
+                        withBackgroundProgress(project, WranglerBundle.message("removeTaskFlow.progress.committing")) { remover.commitWip(task) }
                     }
                     committed.exceptionOrNull()?.let { e ->
-                        ui { Messages.showErrorDialog(project, "Commit failed:\n${e.message}", "Remove Task") }
+                        ui { Messages.showErrorDialog(project, WranglerBundle.message("removeTaskFlow.commitFailed", e.message.orEmpty()), WranglerBundle.message("removeTaskFlow.title")) }
                         return
                     }
-                    check = withBackgroundProgress(project, "Checking worktree") { remover.check(task) }
+                    check = withBackgroundProgress(project, WranglerBundle.message("removeTaskFlow.progress.checkingWorktree")) { remover.check(task) }
                     if (check is TaskRemover.Check.Dirty) {
-                        ui { Messages.showErrorDialog(project, "The worktree still has changes after committing: a hook may have modified files, or a submodule has changes, " +
-                            "which must be committed inside the submodule.", "Remove Task") }
+                        ui { Messages.showErrorDialog(project, WranglerBundle.message("removeTaskFlow.stillDirty"), WranglerBundle.message("removeTaskFlow.title")) }
                         return
                     }
                 }
                 1 -> {
                     discard = initial.files.map { it.path }.toSet()
-                    check = withBackgroundProgress(project, "Checking branch") { remover.branchCheck(task) }
+                    check = withBackgroundProgress(project, WranglerBundle.message("removeTaskFlow.progress.checkingBranch")) { remover.branchCheck(task) }
                 }
                 2 -> { ui { WranglerActions.openInIde(project, task) }; return }
                 else -> return
@@ -77,8 +77,8 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             is TaskRemover.Check.RecordOnly -> {
                 val ok = ui {
                     Messages.showOkCancelDialog(project,
-                        "End task “${task.name}”? Wrangler touches no files and deletes no branch; the work stays in your checkout.",
-                        "Finish Task", "Finish", "Cancel", null) == Messages.OK
+                        WranglerBundle.message("removeTaskFlow.finish.message", task.name),
+                        WranglerBundle.message("removeTaskFlow.finish.title"), WranglerBundle.message("removeTaskFlow.finish.ok"), WranglerBundle.message("removeTaskFlow.cancel"), null) == Messages.OK
                 }
                 if (ok) removing { if (!agentStartedWorking()) forget(project, task) }
                 return
@@ -89,8 +89,8 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
             }
             is TaskRemover.Check.Missing -> {
                 val ok = ui {
-                    Messages.showOkCancelDialog(project, "The worktree directory is gone. Remove the task record and prune git's worktree metadata?",
-                        "Remove Task", "Remove", "Cancel", null) == Messages.OK
+                    Messages.showOkCancelDialog(project, WranglerBundle.message("removeTaskFlow.missing.message"),
+                        WranglerBundle.message("removeTaskFlow.title"), WranglerBundle.message("removeTaskFlow.remove"), WranglerBundle.message("removeTaskFlow.cancel"), null) == Messages.OK
                 }
                 if (!ok) return
                 false
@@ -108,7 +108,7 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
      */
     private suspend fun removing(block: suspend () -> Unit) {
         if (!service.beginRemoval(task.id)) {
-            ui { Messages.showWarningDialog(project, "“${task.name}” is already being removed.", "Remove Task") }
+            ui { Messages.showWarningDialog(project, WranglerBundle.message("removeTaskFlow.alreadyRemoving", task.name), WranglerBundle.message("removeTaskFlow.title")) }
             return
         }
         try { block() } finally { service.endRemoval(task.id) }
@@ -120,31 +120,30 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         var runTeardown = true
         while (true) {
             val setup = SetupService.getInstance(project)
-            val result = withBackgroundProgress(project, "Removing “${task.name}”") {
+            val result = withBackgroundProgress(project, WranglerBundle.message("removeTaskFlow.progress.removing", task.name)) {
                 remover.remove(task, deleteBranch, discard, if (runTeardown) ({ setup.runTeardown(task) }) else null)
             }
             when (result) {
                 TaskRemover.Result.Removed -> { forget(project, task); service.refreshGit(); return }
                 is TaskRemover.Result.BranchKept -> {
                     forget(project, task); service.refreshGit()
-                    ui { Messages.showWarningDialog(project, "Worktree removed, but the branch was kept:\n${result.message}", "Remove Task") }
+                    ui { Messages.showWarningDialog(project, WranglerBundle.message("removeTaskFlow.branchKept", result.message), WranglerBundle.message("removeTaskFlow.title")) }
                     return
                 }
                 is TaskRemover.Result.TeardownFailed -> {
                     val choice = ui {
                         Messages.showDialog(project,
-                            "The project's teardown script ${result.reason}.\n" +
-                                "“Remove without teardown” doesn't touch your work; it only skips the project's cleanup.",
-                            "Project Teardown", arrayOf("Retry Teardown", "Remove Without Teardown", "Cancel"), 0, Messages.getWarningIcon())
+                            WranglerBundle.message("removeTaskFlow.teardownFailed.message", result.reason),
+                            WranglerBundle.message("removeTaskFlow.teardownFailed.title"), arrayOf(WranglerBundle.message("removeTaskFlow.teardownFailed.retry"), WranglerBundle.message("removeTaskFlow.teardownFailed.skip"), WranglerBundle.message("removeTaskFlow.cancel")), 0, Messages.getWarningIcon())
                     }
                     when (choice) { 0 -> {}; 1 -> runTeardown = false; else -> return }
                 }
                 is TaskRemover.Result.Changed -> {
-                    ui { Messages.showErrorDialog(project, "Nothing was removed. ${result.message}" + (if (result.files.isEmpty()) "." else ":\n\n${fileList(result.files)}"), "Remove Task") }
+                    ui { Messages.showErrorDialog(project, WranglerBundle.message("removeTaskFlow.changed", result.message) + (if (result.files.isEmpty()) "." else ":\n\n${fileList(result.files)}"), WranglerBundle.message("removeTaskFlow.title")) }
                     return
                 }
                 is TaskRemover.Result.GitRefused -> {
-                    ui { Messages.showErrorDialog(project, "git refused to remove the worktree:\n${result.message}\n\n${fileList(result.files)}", "Remove Task") }
+                    ui { Messages.showErrorDialog(project, WranglerBundle.message("removeTaskFlow.gitRefused", result.message, fileList(result.files)), WranglerBundle.message("removeTaskFlow.title")) }
                     return
                 }
             }
@@ -154,21 +153,20 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
     /** The agent may have been given work, or setup started, while the dialogs were open: don't kill that. */
     private suspend fun agentStartedWorking(): Boolean {
         val why = blocker(project, task) ?: return false
-        ui { Messages.showWarningDialog(project, "$why Remove the task again once it has stopped.", "Remove Task") }
+        ui { Messages.showWarningDialog(project, WranglerBundle.message("removeTaskFlow.startedWorking", why), WranglerBundle.message("removeTaskFlow.title")) }
         return true
     }
 
     private fun dirtyDialog(files: List<StatusEntry>): Int = Messages.showDialog(
         project,
-        "“${task.name}” has uncommitted work:\n\n${fileList(files)}\n\n" +
-            "Commit WIP keeps everything on branch ${task.branch}. Discard deletes these changes for good.",
-        "Uncommitted Work",
-        arrayOf("Commit WIP and Remove", "Discard Changes and Remove…", "Open in IDE", "Cancel"), 3, Messages.getWarningIcon(),
+        WranglerBundle.message("removeTaskFlow.dirty.message", task.name, fileList(files), task.branch),
+        WranglerBundle.message("removeTaskFlow.dirty.title"),
+        arrayOf(WranglerBundle.message("removeTaskFlow.dirty.commit"), WranglerBundle.message("removeTaskFlow.dirty.discard"), WranglerBundle.message("removeTaskFlow.dirty.open"), WranglerBundle.message("removeTaskFlow.cancel")), 3, Messages.getWarningIcon(),
     )
 
     private fun fileList(files: List<StatusEntry>): String {
         val shown = files.take(15).joinToString("\n") { "  ${if (it.untracked) "??" else "${it.index}${it.worktree}"} ${it.path}" }
-        return if (files.size > 15) "$shown\n  … and ${files.size - 15} more" else shown
+        return if (files.size > 15) "$shown\n  " + WranglerBundle.message("removeTaskFlow.fileList.more", files.size - 15) else shown
     }
 
     /** Confirms the removal; with [discarding], it's the second confirmation and lists the files that will be lost. */
@@ -178,23 +176,23 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
     ) : DialogWrapper(project) {
         var deleteBranch = false
         init {
-            title = if (discarding != null) "Discard Changes and Remove Task" else "Remove Task"
-            setOKButtonText(if (discarding != null) "Discard and Remove" else "Remove")
+            title = if (discarding != null) WranglerBundle.message("removeTaskFlow.confirm.discardTitle") else WranglerBundle.message("removeTaskFlow.title")
+            setOKButtonText(if (discarding != null) WranglerBundle.message("removeTaskFlow.confirm.discardOk") else WranglerBundle.message("removeTaskFlow.remove"))
             init()
         }
         override fun createCenterPanel(): JComponent = panel {
-            row { label("Remove the worktree for “${task.name}”?") }
+            row { label(WranglerBundle.message("removeTaskFlow.confirm.message", task.name)) }
             row { comment(task.worktreePath) }
             discarding?.let { files ->
                 row {
                     icon(com.intellij.icons.AllIcons.General.Warning)
-                    label("${files.size} uncommitted ${if (files.size == 1) "change" else "changes"} will be permanently deleted. This can't be undone.").bold()
+                    label(WranglerBundle.message("removeTaskFlow.confirm.discarding", files.size)).bold()
                 }
                 row { text(fileList(files).lines().joinToString("<br>") { com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(it.trim()) }) }
-                row { comment("Committed work on ${task.branch.ifEmpty { "the detached HEAD" }} is not affected.") }
+                row { comment(WranglerBundle.message("removeTaskFlow.confirm.committedSafe", task.branch.ifEmpty { WranglerBundle.message("removeTaskFlow.confirm.detachedHead") })) }
             }
             row {
-                checkBox("Also delete branch ${task.branch}").bindSelected(::deleteBranch).enabled(check.canDeleteBranch)
+                checkBox(WranglerBundle.message("removeTaskFlow.confirm.deleteBranch", task.branch)).bindSelected(::deleteBranch).enabled(check.canDeleteBranch)
             }
             check.branchReason?.let { row { comment(it) } }
         }
@@ -208,9 +206,9 @@ class RemoveTaskFlow(private val project: Project, private val task: TaskRecord)
         fun blocker(project: Project, task: TaskRecord): String? {
             val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
             return when {
-                ctx.sessions.status(task.id).busy -> "The agent is working in “${task.name}”."
-                ctx.observed.isLive(task.id) -> "${ctx.observed.liveAgent(task.id) ?: "An agent"} is running in “${task.name}”'s terminal."
-                ctx.tasks.isSetupRunning(task.id) -> "The setup script is running for “${task.name}”."
+                ctx.sessions.status(task.id).busy -> WranglerBundle.message("removeTaskFlow.blocker.agentWorking", task.name)
+                ctx.observed.isLive(task.id) -> WranglerBundle.message("removeTaskFlow.blocker.terminalAgent", ctx.observed.liveAgent(task.id) ?: WranglerBundle.message("removeTaskFlow.blocker.anAgent"), task.name)
+                ctx.tasks.isSetupRunning(task.id) -> WranglerBundle.message("removeTaskFlow.blocker.setupRunning", task.name)
                 else -> null
             }
         }

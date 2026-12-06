@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.tasks
 
 import io.github.mlehmoine.wrangler.git.StatusEntry
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.git.WorktreeOps
 import java.nio.file.Files
 import java.nio.file.Path
@@ -49,10 +50,10 @@ class TaskRemover(
 
     /** Whether the branch may be deleted with the worktree: only when it's fully merged into its base. */
     suspend fun branchCheck(task: TaskRecord): Check.Clean {
-        if (task.branch.isBlank()) return Check.Clean(false, "Worktree has a detached HEAD")
-        if (task.baseBranch.isBlank()) return Check.Clean(false, "No base branch recorded")
+        if (task.branch.isBlank()) return Check.Clean(false, WranglerBundle.message("taskRemover.branch.detached"))
+        if (task.baseBranch.isBlank()) return Check.Clean(false, WranglerBundle.message("taskRemover.branch.noBase"))
         val merged = ops.isMerged(repo, task.branch, task.baseBranch)
-        return Check.Clean(merged, if (merged) null else "Branch is not fully merged into ${task.baseBranch}")
+        return Check.Clean(merged, if (merged) null else WranglerBundle.message("taskRemover.branch.notMerged", task.baseBranch))
     }
 
     suspend fun commitWip(task: TaskRecord) {
@@ -78,24 +79,24 @@ class TaskRemover(
         val wt = Path.of(task.worktreePath)
         if (Files.isDirectory(wt)) {
             val status = ops.status(wt, allSubmodules = true)
-            if (discard == null && status.hasUncommittedWork) return Result.Changed("Worktree has uncommitted changes", status.entries)
+            if (discard == null && status.hasUncommittedWork) return Result.Changed(WranglerBundle.message("taskRemover.changed.uncommitted"), status.entries)
             if (discard != null) {
                 val unseen = status.entries.filter { it.path !in discard }
-                if (unseen.isNotEmpty()) return Result.Changed("Files changed since you agreed to discard the changes", unseen)
+                if (unseen.isNotEmpty()) return Result.Changed(WranglerBundle.message("taskRemover.changed.afterConfirm"), unseen)
             }
             // --force (discarding, or for submodules below) deletes the submodules' repositories too: never while one
             // holds history that exists nowhere else. The user agreed to lose files, not commits or stashes.
             val local = ops.submodulesWithLocalWork(wt)
-            if (local == null) return Result.Changed("Couldn't check the worktree's submodules for unsaved work", emptyList())
+            if (local == null) return Result.Changed(WranglerBundle.message("taskRemover.changed.submoduleCheckFailed"), emptyList())
             if (local.isNotEmpty())
-                return Result.Changed("These submodules have stashes or commits that no remote has; push or drop them first: ${local.joinToString()}", emptyList())
+                return Result.Changed(WranglerBundle.message("taskRemover.changed.submoduleLocalWork", local.joinToString()), emptyList())
             if (teardown != null) {
                 val failure = teardown()
                 if (failure != null) return Result.TeardownFailed(failure)
                 // Teardown takes time, and something else may have written to the worktree meanwhile.
                 if (discard != null) {
                     val unseen = ops.status(wt, allSubmodules = true).entries.filter { it.path !in discard }
-                    if (unseen.isNotEmpty()) return Result.Changed("Files changed while the teardown script ran", unseen)
+                    if (unseen.isNotEmpty()) return Result.Changed(WranglerBundle.message("taskRemover.changed.duringTeardown"), unseen)
                 }
             }
             var removed = if (discard != null) ops.forceRemoveWorktree(repo, wt) else ops.removeWorktree(repo, wt)

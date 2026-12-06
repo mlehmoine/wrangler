@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
@@ -19,11 +20,11 @@ object AgentSignIn {
     suspend fun choose(project: Project?, request: SignInRequest, workingDir: String): AuthMethod? = withContext(Dispatchers.EDT) {
         val methods = request.methods
         val text = buildString {
-            append("${request.agentName} needs you to sign in before it can start.")
+            append(WranglerBundle.message("agentSignIn.message", request.agentName))
             methods.filter { !it.description.isNullOrBlank() }.forEach { append("\n\n${it.name}: ${it.description}") }
         }
-        val buttons = methods.map { it.name } + "Cancel"
-        val choice = Messages.showDialog(project, text, "Sign In to ${request.agentName}", buttons.toTypedArray(), 0, Messages.getQuestionIcon())
+        val buttons = methods.map { it.name } + WranglerBundle.message("agentSignIn.cancel")
+        val choice = Messages.showDialog(project, text, WranglerBundle.message("agentSignIn.title", request.agentName), buttons.toTypedArray(), 0, Messages.getQuestionIcon())
         val method = methods.getOrNull(choice) ?: return@withContext null
         if (method.type == "terminal" && project != null) runInTerminal(project, request, method, workingDir)
         method
@@ -31,7 +32,7 @@ object AgentSignIn {
 
     private fun runInTerminal(project: Project, request: SignInRequest, method: AuthMethod, workingDir: String) {
         TerminalToolWindowManager.getInstance(project)
-            .createShellWidget(workingDir, "Sign in: ${request.agentName}", true, true)
+            .createShellWidget(workingDir, WranglerBundle.message("agentSignIn.terminalTab", request.agentName), true, true)
             .sendCommandToExecute(commandLine(request, method, SystemInfo.isWindows))
     }
 

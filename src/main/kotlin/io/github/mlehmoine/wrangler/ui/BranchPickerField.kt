@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
@@ -28,7 +29,7 @@ class BranchPickerField(private val choices: List<String>, initial: String) : Ex
     private val listModel = CollectionListModel(choices)
     private val list = JBList(listModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
-        emptyText.text = "No matching branches"
+        emptyText.text = WranglerBundle.message("branchPickerField.noMatches")
         visibleRowCount = 12
     }
     private var popup: JBPopup? = null
@@ -38,7 +39,7 @@ class BranchPickerField(private val choices: List<String>, initial: String) : Ex
     internal val shown: List<String> get() = listModel.items
 
     init {
-        addExtension(ExtendableTextComponent.Extension.create(AllIcons.General.ArrowDown, AllIcons.General.ArrowDown, "Show all branches") {
+        addExtension(ExtendableTextComponent.Extension.create(AllIcons.General.ArrowDown, AllIcons.General.ArrowDown, WranglerBundle.message("branchPickerField.showAll")) {
             if (popup?.isVisible == true) hidePopup() else { filter(""); showPopup() }
         })
         document.addDocumentListener(object : DocumentAdapter() {

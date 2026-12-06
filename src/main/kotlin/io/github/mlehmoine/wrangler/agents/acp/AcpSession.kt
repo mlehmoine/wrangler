@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.agents.acp
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.AgentEvent
 import io.github.mlehmoine.wrangler.agents.AgentSession
 import io.github.mlehmoine.wrangler.agents.ClientFileOps
@@ -158,7 +159,7 @@ class AcpSession private constructor(
             throw e
         } catch (e: Exception) {
             // A prompt cut off by Stop isn't an error worth showing.
-            if (!ended.get() && !stopping) emit(AgentEvent.Error(e.message ?: "Prompt failed"))
+            if (!ended.get() && !stopping) emit(AgentEvent.Error(e.message ?: WranglerBundle.message("acpSession.error.promptFailed")))
             finish("error")
         }
     }
@@ -246,7 +247,7 @@ class AcpSession private constructor(
             val tail = synchronized(stderrTail) { stderrTail.joinToString("\n") }
             end(
                 if (code == 0 || process == null) AgentEvent.SessionEnded(EndReason.EXITED, code)
-                else AgentEvent.SessionEnded(EndReason.FAILED, code, tail.ifBlank { "Agent process exited" })
+                else AgentEvent.SessionEnded(EndReason.FAILED, code, tail.ifBlank { WranglerBundle.message("acpSession.error.processExited") })
             )
         }
     }
@@ -265,7 +266,7 @@ class AcpSession private constructor(
         }) as? JsonObject ?: throw RpcException(-32603, "initialize returned no result")
         val version = (result["protocolVersion"] as? JsonPrimitive)?.intOrNull
         if (version != PROTOCOL_VERSION)
-            throw RpcException(-32603, "Agent incompatible: it speaks ACP protocol version $version, Wrangler speaks $PROTOCOL_VERSION")
+            throw RpcException(-32603, WranglerBundle.message("acpSession.error.incompatible", version.toString(), PROTOCOL_VERSION.toString()))
         agentCapabilities = result["agentCapabilities"] as? JsonObject ?: JsonObject(emptyMap())
         authMethods = AcpUpdates.authMethods(result["authMethods"])
     }
@@ -285,12 +286,12 @@ class AcpSession private constructor(
         }
         val request = io.github.mlehmoine.wrangler.agents.SignInRequest(
             agentName, authMethods, command?.let { listOf(it.command) + it.args }.orEmpty(), command?.env.orEmpty())
-        val method = signIn.invoke(request) ?: throw io.github.mlehmoine.wrangler.agents.SignInNeeded("$agentName needs you to sign in.")
+        val method = signIn.invoke(request) ?: throw io.github.mlehmoine.wrangler.agents.SignInNeeded(WranglerBundle.message("acpSession.signIn.required", agentName))
         when (method.type) {
             "terminal" -> throw io.github.mlehmoine.wrangler.agents.SignInNeeded(
-                "Finish signing in to $agentName in the terminal, then send your message again.")
+                WranglerBundle.message("acpSession.signIn.terminal", agentName))
             "env_var" -> throw io.github.mlehmoine.wrangler.agents.SignInNeeded(
-                "Set ${method.vars.joinToString(", ")} for $agentName (in Settings → Tools → Wrangler → Agents, or your shell profile), then send your message again.")
+                WranglerBundle.message("acpSession.signIn.envVar", method.vars.joinToString(", "), agentName))
         }
         rpc.request("authenticate", buildJsonObject { put("methodId", method.id) })
         return block()
@@ -305,8 +306,8 @@ class AcpSession private constructor(
     private val offeredMcpServers by lazy {
         val (ok, skipped) = io.github.mlehmoine.wrangler.agents.McpConfig.supported(mcpServers, agentCapabilities)
         if (skipped.isNotEmpty()) emit(AgentEvent.Note(
-            "$agentName can't connect to MCP servers over ${skipped.map { it.transport.value }.distinct().joinToString(" or ")}, " +
-                "so these weren't passed to it: ${skipped.joinToString(", ") { it.name }}."))
+            WranglerBundle.message("acpSession.note.mcpSkipped", agentName, skipped.map { it.transport.value }.distinct().joinToString(" or "),
+                skipped.joinToString(", ") { it.name })))
         ok
     }
 
@@ -346,7 +347,7 @@ class AcpSession private constructor(
                 suppressUpdates = true
                 try { rpc.request("session/load", params) } finally { suppressUpdates = false }
             }
-            else -> throw RpcException(-32601, "Agent can't resume sessions")
+            else -> throw RpcException(-32601, WranglerBundle.message("acpSession.error.cannotResume"))
         }
         announce(id)
         (result as? JsonObject)?.let { AcpUpdates.modes(it) }?.let(::emit)

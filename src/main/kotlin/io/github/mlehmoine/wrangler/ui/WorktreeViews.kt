@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vcs.FilePath
@@ -36,11 +37,11 @@ object WorktreeViews {
     /** Opens a Git log tab showing the task's branch. */
     fun showBranchHistory(project: Project, task: TaskRecord) {
         if (task.branch.isBlank()) {
-            Messages.showInfoMessage(project, "“${task.name}” has a detached HEAD, so there is no branch to show.", "Branch History")
+            Messages.showInfoMessage(project, WranglerBundle.message("worktreeViews.detached", task.name), WranglerBundle.message("worktreeViews.branchHistory.title"))
             return
         }
         if (!VcsProjectLog.isAvailable(project)) {
-            Messages.showInfoMessage(project, "The Git log isn't available in this project: it has no Git root registered.", "Branch History")
+            Messages.showInfoMessage(project, WranglerBundle.message("worktreeViews.noLog"), WranglerBundle.message("worktreeViews.branchHistory.title"))
             return
         }
         VcsProjectLog.getInstance(project).openLogTab(VcsLogFilterObject.collection(VcsLogFilterObject.fromBranch(task.branch)))

@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.agents
 
 import com.intellij.openapi.application.PathManager
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.acp.AcpCommand
 import io.github.mlehmoine.wrangler.agents.acp.AcpSession
 import io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter
@@ -64,12 +65,12 @@ class RegistryAgentAdapter(val registryId: String, private val registry: () -> R
 
     override fun availability(): Availability {
         val agent = registry() ?: return Availability.Unavailable(
-            "“$registryId” isn't in the ACP Registry list Wrangler has. Check your connection, or refresh the list in Settings → Tools → Wrangler → Agents.")
+            WranglerBundle.message("commandAgents.unavailable.notInRegistry", registryId))
         return when (agent.kinds().firstOrNull { it == "binary" || runtime(it) != null }) {
             null -> Availability.Unavailable(when {
-                agent.npx != null -> "${agent.name} runs with Node.js, but npx wasn't found on your shell PATH. Install Node.js 18 or later."
-                agent.uvx != null -> "${agent.name} runs with uv, but uvx wasn't found on your shell PATH. Install uv (https://docs.astral.sh/uv/)."
-                else -> "${agent.name} has no download for this platform (${Platform.current()})."
+                agent.npx != null -> WranglerBundle.message("commandAgents.unavailable.noNpx", agent.name)
+                agent.uvx != null -> WranglerBundle.message("commandAgents.unavailable.noUvx", agent.name)
+                else -> WranglerBundle.message("commandAgents.unavailable.noDownload", agent.name, Platform.current())
             })
             else -> Availability.Available
         }
@@ -106,7 +107,7 @@ class CustomAgentAdapter(private val bean: WranglerSettings.CustomAgentBean) : C
 
     override fun availability(): Availability =
         if (exe() != null) Availability.Available
-        else Availability.Unavailable("“${bean.name}”: command not found: ${bean.command}. Check it in Settings → Tools → Wrangler → Agents.")
+        else Availability.Unavailable(WranglerBundle.message("commandAgents.unavailable.customNotFound", bean.name, bean.command))
 
     override fun command(progress: (String) -> Unit): AcpCommand =
         AcpCommand((exe() ?: error((availability() as Availability.Unavailable).reason)).toString(), bean.args, bean.env)
