@@ -1,7 +1,7 @@
-# Publishes a release when a tag v<version> is pushed: tests, signs and uploads the plugin to the
-# JetBrains Marketplace, then creates a GitHub release with the zip and the changelog section.
-# Needs the repository secrets PUBLISH_TOKEN, CERTIFICATE_CHAIN, PRIVATE_KEY and PRIVATE_KEY_PASSWORD
-# (see README, Releasing).
+# Publishes a release when a tag v<version> is pushed: tests and signs the plugin, uploads it to the
+# JetBrains Marketplace, then creates a GitHub release with the signed zip and the changelog section.
+# Needs the repository secrets CERTIFICATE_CHAIN, PRIVATE_KEY and PRIVATE_KEY_PASSWORD; without
+# PUBLISH_TOKEN the Marketplace upload is skipped (see README, Releasing).
 name: Release
 
 on:
@@ -14,6 +14,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      # Secrets can't appear in a step's `if`; this exposes only whether the token is set.
+      HAS_PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,7 +43,21 @@ jobs:
         run: |
           ./gradlew getChangelog --quiet --no-header --project-version="$VERSION" > release-notes.md
           if [ ! -s release-notes.md ]; then echo "::error::CHANGELOG.md has no section for $VERSION"; exit 1; fi
-      - name: Sign and publish to the Marketplace
+      - name: Sign
+        env:
+          CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          PRIVATE_KEY_PASSWORD: ${{ secrets.PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$CERTIFICATE_CHAIN" ] || [ -z "$PRIVATE_KEY" ] || [ -z "$PRIVATE_KEY_PASSWORD" ]; then
+            echo "::error::Set the CERTIFICATE_CHAIN, PRIVATE_KEY and PRIVATE_KEY_PASSWORD secrets (see README, Releasing)"
+            exit 1
+          fi
+          ./gradlew signPlugin
+      # Skipped without PUBLISH_TOKEN: the Marketplace only takes automated uploads for a plugin that already
+      # exists, so the first version is uploaded by hand from the GitHub release's signed zip (README, Releasing).
+      - name: Publish to the Marketplace
+        if: env.HAS_PUBLISH_TOKEN == 'true'
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
           CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}

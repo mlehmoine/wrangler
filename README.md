@@ -293,18 +293,20 @@ Plugin Verifier (`.github/workflows/build.yml`).
 
 2. **Marketplace token.** Sign in to [plugins.jetbrains.com](https://plugins.jetbrains.com), then go to
    your profile → **My Tokens** and generate a token.
-3. **First upload by hand.** The Marketplace only accepts automated uploads for a plugin that already
-   exists. Build a signed zip locally (same variables as below, then `./gradlew signPlugin`), and upload
-   `build/distributions/wrangler-<version>-signed.zip` at **Upload plugin**. Pick the license
-   (Apache-2.0) and the source URL there. JetBrains reviews the first version before it's public.
-4. **GitHub secrets.** In the repository's **Settings → Secrets and variables → Actions**, add:
+3. **GitHub secrets.** In the repository's **Settings → Secrets and variables → Actions**, add:
 
    | Secret | Value |
    |---|---|
-   | `PUBLISH_TOKEN` | the Marketplace token |
    | `CERTIFICATE_CHAIN` | the contents of `chain.crt` |
    | `PRIVATE_KEY` | the contents of `private_encrypted.pem` |
    | `PRIVATE_KEY_PASSWORD` | the key's password |
+   | `PUBLISH_TOKEN` | the Marketplace token; add it after step 4 |
+
+4. **First upload by hand.** The Marketplace only accepts automated uploads for a plugin that already
+   exists, so the release workflow skips the upload while `PUBLISH_TOKEN` is unset. Release the first
+   version as below, download `wrangler-<version>-signed.zip` from its GitHub release, and upload it at
+   **Upload plugin**. Pick the license (Apache-2.0) and the source URL there. JetBrains reviews the
+   first version before it's public. Then add `PUBLISH_TOKEN`.
 
 **Each release**
 
