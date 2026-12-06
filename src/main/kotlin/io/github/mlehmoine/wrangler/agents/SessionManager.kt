@@ -152,24 +152,23 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             // A chat session of its own (or one taken over from the terminal, which replays it): the terminal's view is done.
             if (e is AgentEvent.SessionStarted && terminalSession != null) { terminalReducer = null; terminalSession = null; reducer.setTerminal(null) }
             val s = reducer.apply(e)
+            // Remember what the agent offers before the chat shows it: whoever sees the new state finds it in settings.
+            val settings = io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance()
+            val agent = s.agentId
+            if (agent != null) when {
+                e is AgentEvent.ModeChanged && !e.available.isNullOrEmpty() -> settings.rememberModes(agent, e.available)
+                e is AgentEvent.ModelChanged && !e.available.isNullOrEmpty() -> settings.rememberModels(agent, e.available)
+                e is AgentEvent.EffortChanged && !e.available.isNullOrEmpty() -> settings.rememberEfforts(agent, e.available)
+            }
             _state.value = s
             lastEventAt = System.currentTimeMillis()
             val wasStalled = stalled
             stalled = false
-            val settings = io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance()
-            val agent = s.agentId
-            if (e is AgentEvent.ModeChanged && e.available != null) {
-                modesReportedBy.value = session?.sessionId
-                if (agent != null && e.available.isNotEmpty()) settings.rememberModes(agent, e.available)
-            }
-            if (e is AgentEvent.ModelChanged && !e.available.isNullOrEmpty()) {
-                modelsReportedBy.value = session?.sessionId
-                if (agent != null) settings.rememberModels(agent, e.available)
-            }
+            if (e is AgentEvent.ModeChanged && e.available != null) modesReportedBy.value = session?.sessionId
+            if (e is AgentEvent.ModelChanged && !e.available.isNullOrEmpty()) modelsReportedBy.value = session?.sessionId
             if (e is AgentEvent.EffortChanged && e.available != null) {
                 effortsReportedBy.value = session?.sessionId
                 effortReports.value++
-                if (agent != null && e.available.isNotEmpty()) settings.rememberEfforts(agent, e.available)
             }
             session?.sessionId?.let { sid ->
                 synchronized(pendingLog) {
