@@ -64,7 +64,7 @@ class AttentionNotifier internal constructor(private val ctx: RepoContext) {
             NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
                 .createNotification(StringUtil.escapeXmlEntities(task.name), StringUtil.escapeXmlEntities(text),
                     if (status == TaskStatus.DONE_UNREAD) NotificationType.INFORMATION else NotificationType.WARNING)
-                .addAction(NotificationAction.createSimpleExpiring("Open Chat") {
+                .addAction(NotificationAction.createSimpleExpiring("Open chat") {
                     ctx.tasks.model.value.task(taskId)?.let { ChatFiles.getInstance(project).open(it) }
                 })
                 .notify(project)

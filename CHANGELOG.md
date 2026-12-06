@@ -24,6 +24,7 @@
 
 ### Fixed
 
+- Following the IntelliJ UI guidelines: the Wrangler tool window only appears in git repositories (like the status bar widget), has a 20×20 icon for the New UI, and the notification action reads "Open chat" (sentence case).
 - Chat: your messages no longer blend into the agent's replies: they're marked with an accent bar, a tint and "You".
 - The agent's messages after its turn had ended (from work it left running in the background) no longer stay "streaming" forever.
 - Observed mode: events from hooks running at the same time are no longer lost or mixed; Wrangler's own chat sessions no longer show up as terminal sessions; a terminal session that was closed or killed stops showing as running.
