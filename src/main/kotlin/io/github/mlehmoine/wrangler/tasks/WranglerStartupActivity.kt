@@ -101,6 +101,12 @@ class WranglerStartupActivity : ProjectActivity {
         com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
             .createNotification(WranglerBundle.message("wranglerStartupActivity.notification.title"), text,
                 if (fartOn) com.intellij.notification.NotificationType.WARNING else com.intellij.notification.NotificationType.INFORMATION)
+            .apply {
+                // The fix: disable or uninstall Fart, in Settings → Plugins.
+                if (fartOn) addAction(com.intellij.notification.NotificationAction.createSimpleExpiring(WranglerBundle.message("wranglerStartupActivity.action.plugins")) {
+                    com.intellij.openapi.options.ShowSettingsUtil.getInstance().showSettingsDialog(project, "Plugins")
+                })
+            }
             .notify(project)
     }
 

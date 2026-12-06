@@ -68,6 +68,10 @@ class AttentionNotifier internal constructor(private val ctx: RepoContext) {
                 .addAction(NotificationAction.createSimpleExpiring(WranglerBundle.message("attention.action.openChat")) {
                     ctx.tasks.model.value.task(taskId)?.let { ChatFiles.getInstance(project).open(it) }
                 })
+                // They come often: one click turns them off (Settings → Tools → Wrangler turns them back on).
+                .addAction(NotificationAction.createSimpleExpiring(WranglerBundle.message("attention.action.dontShowAgain")) {
+                    WranglerSettings.getInstance().state.notify = false
+                })
                 .notify(project)
             if (settings.systemNotify && !ApplicationManager.getApplication().isActive)
                 com.intellij.ui.SystemNotifications.getInstance().notify("Wrangler", task.name, text)
