@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.agents
 
 import com.intellij.openapi.diagnostic.logger
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.acp.AcpCommand
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringList
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringMap
@@ -52,7 +53,7 @@ class AcpJsonAgent(val name: String, val command: AcpCommand) : CommandAgent() {
 
     override fun availability(): Availability =
         if (exe() != null) Availability.Available
-        else Availability.Unavailable("'$name' in ~/.jetbrains/acp.json: command not found: ${command.command}")
+        else Availability.Unavailable(WranglerBundle.message("acpJsonAgents.unavailable.notFound", name, command.command))
 
     override fun command(progress: (String) -> Unit): AcpCommand =
         command.copy(command = (exe() ?: error((availability() as Availability.Unavailable).reason)).toString())

@@ -6,6 +6,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter
 import io.github.mlehmoine.wrangler.repo.WranglerProject
 import io.github.mlehmoine.wrangler.repo.RepoContext
@@ -210,10 +211,10 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         fun publishStatus(s: ChatState?) {
             val st = s ?: _state.value
             val activity = when (st.session) {
-                SessionState.AwaitingPermission -> st.pendingPermissions.firstOrNull()?.let { "Waiting for approval: ${it.title}" }
+                SessionState.AwaitingPermission -> st.pendingPermissions.firstOrNull()?.let { WranglerBundle.message("agentStatus.waitingForApproval", it.title) }
                 // The agent's own calls: its sub-agents' are listed apart ([AgentStatus.subagents]).
                 SessionState.Working -> st.items.lastOrNull { it is ChatItem.ToolCard && !it.status.finished && it.parentId == null }
-                    ?.let { (it as ChatItem.ToolCard).let { c -> if (c.subagent) "Waiting for its sub-agent: ${c.title}" else c.title } } ?: "Thinking"
+                    ?.let { (it as ChatItem.ToolCard).let { c -> if (c.subagent) WranglerBundle.message("sessionManager.status.awaitingSubagent", c.title) else c.title } } ?: WranglerBundle.message("sessionManager.status.thinking")
                 else -> null
             }
             tasks.setAgentStatus(taskId, AgentStatus(
@@ -281,8 +282,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         // One turn at a time: a message sent while the agent starts or works waits for the turn before it.
         chat.turn.withLock {
             val session = ensureSession(taskId, fresh = false, stopsBefore) ?: run {
-                if (chat.stops.get() != stopsBefore) chat.accept(AgentEvent.Note("Not sent, because the agent was stopped: $text"))
-                else if (chat.declinedForTerminal) chat.accept(AgentEvent.Note("Not sent: $text"))
+                if (chat.stops.get() != stopsBefore) chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.notSentStopped", text)))
+                else if (chat.declinedForTerminal) chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.notSent", text)))
                 return@launch
             }
             val firstPrompt = chat.state.value.items.none { it is ChatItem.UserMsg }
@@ -294,7 +295,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                chat.accept(AgentEvent.Error("Could not send prompt: ${e.message}"))
+                chat.accept(AgentEvent.Error(WranglerBundle.message("sessionManager.error.sendPrompt", e.message.orEmpty())))
             }
         }
     }
@@ -318,7 +319,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val (chat, session) = running(taskId) ?: return@launch
         if (chat.state.value.currentMode == modeId) return@launch
         runCatching { session.setMode(modeId) }.onFailure {
-            chat.accept(AgentEvent.Error("Could not change mode: ${it.message}"))
+            chat.accept(AgentEvent.Error(WranglerBundle.message("sessionManager.error.changeMode", it.message.orEmpty())))
         }
     }
 
@@ -332,7 +333,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         if (chat.state.value.currentModel == modelId) return@launch
         val reportsBefore = chat.effortReports.value
         runCatching { session.setModel(modelId) }.onFailure {
-            chat.accept(AgentEvent.Error("Could not change model: ${it.message}"))
+            chat.accept(AgentEvent.Error(WranglerBundle.message("sessionManager.error.changeModel", it.message.orEmpty())))
             return@launch
         }
         // The new model may offer different effort levels: keep the chat's level if it still exists.
@@ -350,7 +351,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state = chat.state.value
         if (state.currentEffort == effortId || state.efforts.none { it.id == effortId }) return@launch
         runCatching { session.setEffort(effortId) }.onFailure {
-            chat.accept(AgentEvent.Error("Could not change effort: ${it.message}"))
+            chat.accept(AgentEvent.Error(WranglerBundle.message("sessionManager.error.changeEffort", it.message.orEmpty())))
         }
     }
 
@@ -389,11 +390,11 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state = chat.state.value
         if (state.currentEffort == wanted) return
         val level = state.efforts.firstOrNull { it.id == wanted } ?: run {
-            if (state.efforts.isNotEmpty()) chat.accept(AgentEvent.Note("This model does not offer the ${wanted} effort level; using ${state.efforts.firstOrNull { it.id == state.currentEffort }?.name ?: "its default"}."))
+            if (state.efforts.isNotEmpty()) chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.effortGone", wanted, state.efforts.firstOrNull { it.id == state.currentEffort }?.name ?: WranglerBundle.message("sessionManager.note.effortGone.default"))))
             return
         }
         runCatching { session.setEffort(wanted) }.onFailure {
-            chat.accept(AgentEvent.Error("Could not set effort to ${level.name}: ${it.message}"))
+            chat.accept(AgentEvent.Error(WranglerBundle.message("sessionManager.error.setEffort", level.name, it.message.orEmpty())))
         }
     }
 
@@ -411,12 +412,12 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state = chat.state.value
         if (state.currentModel == wanted) return
         val model = state.models.firstOrNull { it.id == wanted } ?: run {
-            chat.accept(AgentEvent.Note("The model this chat used ($wanted) is not offered any more; using ${state.models.firstOrNull { it.id == state.currentModel }?.label ?: "the agent's default"}."))
+            chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.modelGone", wanted, state.models.firstOrNull { it.id == state.currentModel }?.label ?: WranglerBundle.message("sessionManager.note.modelGone.default"))))
             return
         }
         val reportsBefore = chat.effortReports.value
         runCatching { session.setModel(wanted) }.onFailure {
-            chat.accept(AgentEvent.Error("Could not switch to ${model.label}: ${it.message}"))
+            chat.accept(AgentEvent.Error(WranglerBundle.message("sessionManager.error.switchModel", model.label, it.message.orEmpty())))
             return
         }
         // The effort levels can change with the model: wait for the new ones before applying the effort.
@@ -437,7 +438,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val state = chat.state.value
         if (state.currentMode == wanted || state.modes.none { it.id == wanted }) return
         runCatching { session.setMode(wanted) }.onFailure {
-            chat.accept(AgentEvent.Error("Could not switch to the ${state.modes.first { m -> m.id == wanted }.name} mode: ${it.message}"))
+            chat.accept(AgentEvent.Error(WranglerBundle.message("sessionManager.error.switchMode", state.modes.first { m -> m.id == wanted }.name, it.message.orEmpty())))
         }
     }
 
@@ -451,7 +452,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         tasks.updateTask(taskId, touch = false) { this.agentId = agentId }
         tasks.rememberAgent(agentId)
         val name = AgentRegistry.find(agentId)?.displayName ?: agentId
-        chat(taskId).accept(AgentEvent.Note("Agent set to $name. The next message starts a new session."))
+        chat(taskId).accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.agentSet", name)))
     }
 
     suspend fun stopNow(taskId: String) {
@@ -494,7 +495,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         return chat.lock.withLock {
             if (chat.stops.get() != stopsBefore) return@withLock null   // Stop was pressed while this waited
             if (tasks.isRemoving(taskId)) {
-                chat.accept(AgentEvent.Note("The task is being removed: nothing was started or sent."))
+                chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.taskRemoving")))
                 return@withLock null
             }
             chat.liveSession?.let { live ->
@@ -519,13 +520,11 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val ok = withContext(Dispatchers.EDT) {
             com.intellij.openapi.ui.Messages.showYesNoDialog(
                 ctx.projectFor(task.worktreePath),
-                "$agent is running in this task's terminal. Starting the chat's agent as well means two agents changing " +
-                    "the same files at once.\n\nTo move the terminal session into this chat instead, exit it there, then use " +
-                    "Take Over in Chat.",
-                "Agent Running in the Terminal", "Start Anyway", "Cancel", com.intellij.openapi.ui.Messages.getWarningIcon(),
+                WranglerBundle.message("sessionManager.terminalAgent.message", agent),
+                WranglerBundle.message("sessionManager.terminalAgent.title"), WranglerBundle.message("sessionManager.terminalAgent.start"), WranglerBundle.message("sessionManager.terminalAgent.cancel"), com.intellij.openapi.ui.Messages.getWarningIcon(),
             ) == com.intellij.openapi.ui.Messages.YES
         }
-        if (!ok) chat.accept(AgentEvent.Note("The chat's agent was not started: $agent is running in this task's terminal."))
+        if (!ok) chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.notStartedTerminal", agent)))
         return ok
     }
 
@@ -551,7 +550,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val agent = chat.lastAgentId
         if (agent != ClaudeCodeAdapter.ID) return null
         stopNow(taskId)
-        chat.accept(AgentEvent.Note("Continued in the terminal (claude --resume $id). Take Over in Chat brings it back here when it ends."))
+        chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.continuedInTerminal", id)))
         return id
     }
 
@@ -568,9 +567,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val task = tasks.model.value.task(taskId) ?: return null
         val adapter = AgentRegistry.find(task.agentId) ?: run {
             chat.accept(AgentEvent.Error(
-                if (task.agentId.isNullOrBlank()) "No agent is available."
-                else "This chat's agent (${task.agentId}) is not configured any more. Pick another agent in the chat's header, " +
-                    "or add it again in Settings → Tools → Wrangler → Agents.",
+                if (task.agentId.isNullOrBlank()) WranglerBundle.message("sessionManager.error.noAgent")
+                else WranglerBundle.message("sessionManager.error.agentGone", task.agentId.orEmpty()),
                 recoverable = false))
             return null
         }
@@ -590,7 +588,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             mcpServers = mcpServersFor(task, adapter, chat),
             replayHistory = takeOver != null,
         )
-        tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, "Starting ${adapter.displayName}"))
+        tasks.setAgentStatus(taskId, AgentStatus(SessionState.Starting, WranglerBundle.message("sessionManager.status.starting", adapter.displayName)))
         // Only resume a session that belongs to this agent; after switching agents, start fresh.
         val lastAgent = chat.lastAgentId
         val resumeId = takeOver ?: if (fresh || lastAgent != adapter.id) null else task.sessionIds.lastOrNull()
@@ -606,8 +604,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                     if (takeOver != null) throw e
                     LOG.info("Resume of $resumeId failed, starting a new session", e)
                     // DESIGN §4.2.1: the old session stays in the chat as a read-only record; the new one starts without it.
-                    chat.accept(AgentEvent.Note("Could not resume the previous session (${e.message}). Its messages above are kept " +
-                        "as a read-only record; the agent starts a new session without them, so repeat anything it needs to know."))
+                    chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.resumeFailed", e.message.orEmpty())))
                     adapter.start(spec, scope)
                 }
             } else adapter.start(spec, scope)
@@ -615,12 +612,12 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             chat.publishStatus(null)   // stopped while starting
             throw e
         } catch (e: SignInNeeded) {
-            chat.accept(AgentEvent.Note(e.message ?: "${adapter.displayName} requires signing in."))
+            chat.accept(AgentEvent.Note(e.message ?: WranglerBundle.message("sessionManager.note.signInRequired", adapter.displayName)))
             chat.publishStatus(null)
             return null
         } catch (e: Exception) {
             LOG.warn("Agent failed to start", e)
-            chat.accept(AgentEvent.Error("${adapter.displayName} failed to start: ${e.message}", recoverable = false))
+            chat.accept(AgentEvent.Error(WranglerBundle.message("sessionManager.error.startFailed", adapter.displayName, e.message.orEmpty()), recoverable = false))
             chat.publishStatus(null)
             return null
         }
@@ -650,13 +647,13 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val servers = try {
             McpConfig.parse(text, ClaudeCodeAdapter.shellEnv())
         } catch (e: Exception) {
-            chat.accept(AgentEvent.Note("${McpConfig.FILE_NAME} is not valid (${e.message}), so its MCP servers were not passed to the agent."))
+            chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.mcpInvalid", McpConfig.FILE_NAME, e.message.orEmpty())))
             return emptyList()
         }
         if (servers.isEmpty()) return emptyList()
         val project = ctx.projectFor(task.worktreePath)
         if (project == null || !com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) {
-            chat.accept(AgentEvent.Note("The project is not trusted, so the MCP servers in ${McpConfig.FILE_NAME} were not passed to the agent."))
+            chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.mcpUntrusted", McpConfig.FILE_NAME)))
             return emptyList()
         }
         // The file as written (before ${VAR}s are filled in), so an edit to it asks again.
@@ -666,19 +663,18 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val ok = withContext(Dispatchers.EDT) {
             com.intellij.openapi.ui.Messages.showYesNoDialog(
                 project,
-                "This repository's ${McpConfig.FILE_NAME} gives agents these MCP servers:\n\n" +
+                WranglerBundle.message("sessionManager.mcpDialog.message", McpConfig.FILE_NAME,
                     // As written: ${VAR}s name the variables of yours each server would receive.
-                    McpConfig.parse(text, null).joinToString("\n") { "  ${it.name}: ${it.describe()}" } +
-                    "\n\nCommands among them will run with full user permissions, and each server gets the variables named " +
-                    "above. Give them to ${adapter.displayName}?",
-                "Use the Repository's MCP Servers?",
-                "Allow", "Do not Allow", com.intellij.openapi.ui.Messages.getWarningIcon(),
+                    McpConfig.parse(text, null).joinToString("\n") { "  ${it.name}: ${it.describe()}" },
+                    adapter.displayName),
+                WranglerBundle.message("sessionManager.mcpDialog.title"),
+                WranglerBundle.message("sessionManager.mcpDialog.allow"), WranglerBundle.message("sessionManager.mcpDialog.deny"), com.intellij.openapi.ui.Messages.getWarningIcon(),
             ) == com.intellij.openapi.ui.Messages.YES
         }
         if (ok) tasks.approveScript(key)
         else {
             declinedMcp += key
-            chat.accept(AgentEvent.Note("The MCP servers in ${McpConfig.FILE_NAME} were not passed to the agent."))
+            chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.mcpDeclined", McpConfig.FILE_NAME)))
         }
         return if (ok) servers else emptyList()
     }
@@ -687,7 +683,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
     private suspend fun beforeMainCheckoutTurn(task: TaskRecord, chat: TaskChat) = withContext(Dispatchers.EDT) {
         FileDocumentManager.getInstance().saveAllDocuments()
         val turn = chat.state.value.items.count { it is ChatItem.UserMsg } + 1
-        ctx.projectFor(task.worktreePath)?.let { LocalHistory.getInstance().putSystemLabel(it, "Wrangler: before ${task.name} turn $turn") }
+        ctx.projectFor(task.worktreePath)?.let { LocalHistory.getInstance().putSystemLabel(it, WranglerBundle.message("sessionManager.localHistory.beforeTurn", task.name, turn.toString())) }
     }
 
     /** Keep IntelliJ's view (git status, open editors) current after the agent edits files (DESIGN §4.2.1). */

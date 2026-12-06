@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.agents.claude
 
 import com.intellij.util.EnvironmentUtil
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.Availability
 import io.github.mlehmoine.wrangler.agents.CommandAgent
 import io.github.mlehmoine.wrangler.agents.acp.AcpCommand
@@ -18,7 +19,7 @@ class ClaudeCodeAdapter : CommandAgent() {
 
     override fun availability(): Availability =
         if (npx() != null) Availability.Available
-        else Availability.Unavailable("Node.js (npx) was not found on the shell PATH. Install Node 18+ to run Claude Code over ACP.")
+        else Availability.Unavailable(WranglerBundle.message("claudeCodeAdapter.unavailable.noNpx"))
 
     override fun command(progress: (String) -> Unit): AcpCommand =
         AcpCommand((npx() ?: error((availability() as Availability.Unavailable).reason)).toString(), listOf("-y", PACKAGE))

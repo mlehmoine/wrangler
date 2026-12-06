@@ -25,6 +25,7 @@ import com.intellij.ui.dsl.builder.AlignY
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.execution.ParametersListUtil
 import com.intellij.util.ui.JBUI
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.AcpJsonAgents
 import io.github.mlehmoine.wrangler.agents.Availability
 import io.github.mlehmoine.wrangler.agents.RegistryAgentAdapter
@@ -51,12 +52,12 @@ class AgentsConfigurable : Configurable {
     private val list = JBList(model)
     private var panel: JComponent? = null
 
-    override fun getDisplayName() = "Agents"
+    override fun getDisplayName() = WranglerBundle.message("agentsConfigurable.displayName")
 
     override fun createComponent(): JComponent {
         list.selectionMode = ListSelectionModel.SINGLE_SELECTION
         list.cellRenderer = Renderer()
-        list.emptyText.text = "No agents"
+        list.emptyText.text = WranglerBundle.message("agentsConfigurable.empty")
         val decorated = ToolbarDecorator.createDecorator(list)
             .setAddAction { button -> showAddPopup(button) }
             .setEditAction { edit() }
@@ -70,20 +71,17 @@ class AgentsConfigurable : Configurable {
         }.installOn(list)
         return panel {
             row {
-                text("Agents talk to Wrangler over the <a href='${AcpRegistry.PAGE}'>Agent Client Protocol</a>. Add one from the " +
-                    "ACP Registry, or any ACP agent by its command. Agents in <code>~/.jetbrains/acp.json</code>, the file " +
-                    "JetBrains AI Assistant uses, are listed too.", maxLineLength = 90) { BrowserUtil.browse(it.url) }
+                text(WranglerBundle.message("agentsConfigurable.intro", AcpRegistry.PAGE), maxLineLength = 90) { BrowserUtil.browse(it.url) }
             }
             row { cell(decorated).align(AlignX.FILL).align(AlignY.FILL) }.resizableRow()
             row {
-                comment("Registry agents run the version the registry lists. Downloads go to the IDE's system folder; " +
-                    "npm and Python agents need Node.js (npx) or uv (uvx). Each agent signs in its own way the first time it runs.")
+                comment(WranglerBundle.message("agentsConfigurable.registryComment"))
             }
         }.also { panel = it }
     }
 
     private fun showAddPopup(button: com.intellij.ui.AnActionButton) {
-        val choices = listOf("From ACP Registry…", "Custom Command…")
+        val choices = listOf(WranglerBundle.message("agentsConfigurable.add.fromRegistry"), WranglerBundle.message("agentsConfigurable.add.custom"))
         val step = object : BaseListPopupStep<String>(null, choices) {
             override fun onChosen(selectedValue: String, finalChoice: Boolean): PopupStep<*>? {
                 doFinalStep { if (selectedValue == choices[0]) addFromRegistry() else addCustom() }
@@ -165,7 +163,7 @@ class AgentsConfigurable : Configurable {
     private inner class Renderer : ColoredListCellRenderer<Row>() {
         override fun customizeCellRenderer(list: JList<out Row>, value: Row?, index: Int, selected: Boolean, hasFocus: Boolean) {
             when (value) {
-                Row.Builtin -> { icon = AllIcons.Nodes.Plugin; append("Claude Code"); append("   built in", SimpleTextAttributes.GRAYED_ATTRIBUTES) }
+                Row.Builtin -> { icon = AllIcons.Nodes.Plugin; append("Claude Code"); append("   " + WranglerBundle.message("agentsConfigurable.builtIn"), SimpleTextAttributes.GRAYED_ATTRIBUTES) }
                 is Row.Registry -> {
                     icon = AllIcons.Nodes.PpLib
                     val agent = AcpRegistry.getInstance().find(value.id)
@@ -204,8 +202,8 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
     private val availability = HashMap<String, Availability>()
 
     init {
-        title = "Add Agents from the ACP Registry"
-        setOKButtonText("Add")
+        title = WranglerBundle.message("registryDialog.title")
+        setOKButtonText(WranglerBundle.message("registryDialog.ok"))
         list.selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
         list.cellRenderer = object : ColoredListCellRenderer<RegistryAgent>() {
             override fun customizeCellRenderer(list: JList<out RegistryAgent>, value: RegistryAgent?, index: Int, selected: Boolean, hasFocus: Boolean) {
@@ -220,13 +218,14 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
         search.addDocumentListener(object : DocumentAdapter() { override fun textChanged(e: DocumentEvent) = filter() })
         isOKActionEnabled = false
         show(AcpRegistry.getInstance().agents())
-        status.text = "Updating the list…"
+        status.text = WranglerBundle.message("registryDialog.updating")
         ApplicationManager.getApplication().executeOnPooledThread {
             val fresh = runCatching { AcpRegistry.getInstance().refresh() }
             ApplicationManager.getApplication().invokeLater({
                 loading = false
                 fresh.onSuccess { show(it); status.text = "" }
-                    .onFailure { filter(); status.text = if (all.isEmpty()) "Could not load the ACP Registry: ${it.message}" else "Showing the saved list: could not update it (${it.message})" }
+                    .onFailure { filter(); status.text = if (all.isEmpty()) WranglerBundle.message("registryDialog.loadFailed", it.message.toString())
+                        else WranglerBundle.message("registryDialog.updateFailed", it.message.toString()) }
             }, ModalityState.any()) { isDisposed }   // the dialog may be closed by then
         }
         init()
@@ -240,7 +239,7 @@ private class RegistryDialog(parent: JComponent, private val have: Set<String>) 
     private fun filter() {
         val q = search.text.trim().lowercase()
         model.replaceAll(all.filter { q.isEmpty() || q in it.name.lowercase() || q in it.id || q in it.description.orEmpty().lowercase() })
-        list.emptyText.text = if (all.isEmpty() && loading) "Loading…" else "No matching agents"
+        list.emptyText.text = if (all.isEmpty() && loading) WranglerBundle.message("registryDialog.loading") else WranglerBundle.message("registryDialog.noMatch")
     }
 
     fun chosen(): List<RegistryAgent> = list.selectedValuesList
@@ -266,29 +265,29 @@ private class CustomAgentDialog(
     private val env = JBTextArea(existing?.env?.entries?.joinToString("\n") { (k, v) -> "$k=$v" }.orEmpty(), 4, 40)
 
     init {
-        title = if (existing == null) "Add Custom Agent" else "Edit Custom Agent"
+        title = if (existing == null) WranglerBundle.message("customAgentDialog.titleAdd") else WranglerBundle.message("customAgentDialog.titleEdit")
         init()
     }
 
     override fun createCenterPanel(): JComponent = panel {
-        row("Name:") { cell(name).align(AlignX.FILL).focused() }
-        row("Command:") {
+        row(WranglerBundle.message("customAgentDialog.name")) { cell(name).align(AlignX.FILL).focused() }
+        row(WranglerBundle.message("customAgentDialog.command")) {
             cell(command).align(AlignX.FILL)
-                .comment("An executable on the shell PATH, or an absolute path. For example <code>gemini</code> or <code>/usr/local/bin/goose</code>.")
+                .comment(WranglerBundle.message("customAgentDialog.command.comment"))
         }
-        row("Arguments:") { cell(args).align(AlignX.FILL).comment("For example <code>--acp</code>. Quote arguments that contain spaces.") }
-        row("Environment:") { cell(JBScrollPane(env)).align(AlignX.FILL).comment("One <code>NAME=value</code> per line, such as an API key.") }
+        row(WranglerBundle.message("customAgentDialog.args")) { cell(args).align(AlignX.FILL).comment(WranglerBundle.message("customAgentDialog.args.comment")) }
+        row(WranglerBundle.message("customAgentDialog.env")) { cell(JBScrollPane(env)).align(AlignX.FILL).comment(WranglerBundle.message("customAgentDialog.env.comment")) }
     }
 
     override fun doValidateAll(): List<com.intellij.openapi.ui.ValidationInfo> = listOfNotNull(
         when {
-            name.text.isBlank() -> com.intellij.openapi.ui.ValidationInfo("Enter a name", name)
-            nameTaken(name.text.trim()) -> com.intellij.openapi.ui.ValidationInfo("Another agent has this name", name)
+            name.text.isBlank() -> com.intellij.openapi.ui.ValidationInfo(WranglerBundle.message("customAgentDialog.validation.nameEmpty"), name)
+            nameTaken(name.text.trim()) -> com.intellij.openapi.ui.ValidationInfo(WranglerBundle.message("customAgentDialog.validation.nameTaken"), name)
             else -> null
         },
-        if (command.text.isBlank()) com.intellij.openapi.ui.ValidationInfo("Enter the command that starts the agent", command) else null,
+        if (command.text.isBlank()) com.intellij.openapi.ui.ValidationInfo(WranglerBundle.message("customAgentDialog.validation.commandEmpty"), command) else null,
         env.text.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() && !Regex("[A-Za-z_][A-Za-z0-9_]*=.*").matches(it) }
-            ?.let { com.intellij.openapi.ui.ValidationInfo("Not NAME=value: $it", env) },
+            ?.let { com.intellij.openapi.ui.ValidationInfo(WranglerBundle.message("customAgentDialog.validation.envLine", it), env) },
     )
 
     fun result() = WranglerSettings.CustomAgentBean().also { b ->

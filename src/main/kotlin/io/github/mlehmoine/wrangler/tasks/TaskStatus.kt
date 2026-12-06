@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.tasks
 
 import io.github.mlehmoine.wrangler.agents.AgentStatus
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.EndReason
 import io.github.mlehmoine.wrangler.agents.SessionState
 import io.github.mlehmoine.wrangler.git.AheadBehind
@@ -14,17 +15,19 @@ data class TaskGitInfo(
 )
 
 /** Indicator in the list (DESIGN §5.2). Ordered from most to least urgent. */
-enum class TaskStatus(val label: String) {
-    NEEDS_YOU("Needs attention"),
-    SETUP_FAILED("Setup failed"),
-    STALLED("Stalled"),
-    DONE_UNREAD("Done, unread"),
-    WORKING("Working"),
-    SETTING_UP("Setting up"),
-    WARNING("Warning"),
-    IDLE("Idle"),
-    NO_AGENT("No agent"),
-    ARCHIVED("Archived");
+enum class TaskStatus(private val labelKey: String) {
+    NEEDS_YOU("taskStatus.needsYou"),
+    SETUP_FAILED("taskStatus.setupFailed"),
+    STALLED("taskStatus.stalled"),
+    DONE_UNREAD("taskStatus.doneUnread"),
+    WORKING("taskStatus.working"),
+    SETTING_UP("taskStatus.settingUp"),
+    WARNING("taskStatus.warning"),
+    IDLE("taskStatus.idle"),
+    NO_AGENT("taskStatus.noAgent"),
+    ARCHIVED("taskStatus.archived");
+
+    val label: String get() = WranglerBundle.message(labelKey)
 
     companion object {
         fun of(task: TaskRecord, git: TaskGitInfo?, agent: AgentStatus? = null): TaskStatus {

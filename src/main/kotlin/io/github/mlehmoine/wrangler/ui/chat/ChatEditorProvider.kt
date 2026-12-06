@@ -8,6 +8,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ide.FileIconProvider
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.tasks.TaskService
 import io.github.mlehmoine.wrangler.ui.WranglerIcons
 import javax.swing.Icon
@@ -23,13 +24,12 @@ import javax.swing.SwingConstants
 /** Shown in place of the chat when it can't be created, so the IDE stays usable. */
 class ChatErrorEditor(private val file: VirtualFile, error: Throwable) : UserDataHolderBase(), FileEditor {
     private val label = JBLabel(
-        "<html><b>The Wrangler chat could not open.</b><br><br>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(error.toString())}" +
-            "<br><br>Details are in the IDE log (Help → Show Log).</html>",
+        WranglerBundle.message("chatErrorEditor.message", com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(error.toString())),
         SwingConstants.CENTER,
     ).apply { border = JBUI.Borders.empty(24) }
     override fun getComponent(): JComponent = label
     override fun getPreferredFocusedComponent(): JComponent? = null
-    override fun getName() = "Chat"
+    override fun getName() = WranglerBundle.message("chatEditor.name")
     override fun getFile() = file
     override fun setState(state: FileEditorState) {}
     override fun isModified() = false

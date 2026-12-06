@@ -6,6 +6,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.util.io.HttpRequests
+import io.github.mlehmoine.wrangler.WranglerBundle
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
@@ -34,7 +35,7 @@ class AcpRegistry {
     fun refresh(): List<RegistryAgent> {
         val text = HttpRequests.request(URL).productNameAsUserAgent().connectTimeout(10_000).readTimeout(30_000).readString()
         val agents = RegistryParser.parse(text)
-        if (agents.isEmpty()) error("The ACP Registry returned no agents")
+        if (agents.isEmpty()) error(WranglerBundle.message("acpRegistry.error.empty"))
         io.github.mlehmoine.wrangler.util.TextFiles.writeAtomically(cacheFile, text)
         cached = null
         return read()

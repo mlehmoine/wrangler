@@ -22,7 +22,9 @@ import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.actions.WranglerActions
+import io.github.mlehmoine.wrangler.agents.EndReason
 import io.github.mlehmoine.wrangler.agents.SessionManager
 import io.github.mlehmoine.wrangler.agents.SessionMode
 import io.github.mlehmoine.wrangler.agents.SessionModes
@@ -69,7 +71,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     private val statusLabel = JBLabel()
     private val modeCombo = ComboBox<SessionMode>().apply {
         renderer = textListCellRenderer { it?.name ?: "" }
-        toolTipText = "Agent permission mode"
+        toolTipText = WranglerBundle.message("chatEditor.mode.tooltip")
     }
     private var updatingModes = false
     /** Effort (thinking) level; the levels depend on the model, and the menu hides when the model has none. */
@@ -79,7 +81,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             override fun customize(list: javax.swing.JList<out SessionModel>, value: SessionModel?, index: Int, selected: Boolean, hasFocus: Boolean) {
                 text = when {
                     value == null -> ""
-                    index == -1 -> "Effort: ${value.name}"
+                    index == -1 -> WranglerBundle.message("chatEditor.effort.selected", value.name)
                     else -> value.name
                 }
             }
@@ -88,25 +90,25 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     /** The model in use (or that the next session starts with); any offered model can be picked at any time. */
     private val modelCombo = ComboBox<SessionModel>().apply {
         renderer = textListCellRenderer { it?.label ?: "" }
-        toolTipText = "Model"
+        toolTipText = WranglerBundle.message("chatEditor.model.tooltip")
     }
     /** Which agent the next session uses; switchable only while no agent is running. */
     private val agentCombo = ComboBox<Pair<String, String>>().apply {
         renderer = textListCellRenderer { it?.second ?: "" }
-        toolTipText = "Agent for this task (change it while the agent is stopped)"
+        toolTipText = WranglerBundle.message("chatEditor.agent.tooltip")
     }
     /** The agent's login, e.g. "Claude Team"; warns when it isn't a subscription login. */
     private val accountLabel = JBLabel()
     private var updatingAgents = false
     private val prompt = EditorTextField("", project, PlainTextFileType.INSTANCE).apply {
         setOneLineMode(false)
-        setPlaceholder("Message the agent — Enter to send, Shift+Enter for a new line, ↑ for earlier messages")
+        setPlaceholder(WranglerBundle.message("chatEditor.prompt.placeholder"))
         setShowPlaceholderWhenFocused(true)
         addSettingsProvider { it.settings.isUseSoftWraps = true; it.setVerticalScrollbarVisible(true) }
     }
     private val history = PromptHistory()
-    private val sendButton = JButton("Send", AllIcons.Actions.Execute)
-    private val stopButton = JButton("Interrupt", AllIcons.Actions.Suspend)
+    private val sendButton = JButton(WranglerBundle.message("chatEditor.button.send"), AllIcons.Actions.Execute)
+    private val stopButton = JButton(WranglerBundle.message("chatEditor.button.interrupt"), AllIcons.Actions.Suspend)
 
     private val root = JPanel(BorderLayout())
 
@@ -126,14 +128,14 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             add(JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
                 isOpaque = false
                 add(accountLabel); add(statusLabel); add(agentCombo); add(modelCombo); add(effortCombo); add(modeCombo)
-                add(button("Open in IDE", AllIcons.Actions.MoveToWindow) { task()?.let { WranglerActions.openInIde(project, it) } })
-                add(button("Terminal", AllIcons.Nodes.Console) { task()?.let { WranglerActions.openTerminal(project, it) } })
-                add(button("Uncommitted Changes", AllIcons.Actions.Diff) {
+                add(button(WranglerBundle.message("chatEditor.button.openInIde"), AllIcons.Actions.MoveToWindow) { task()?.let { WranglerActions.openInIde(project, it) } })
+                add(button(WranglerBundle.message("chatEditor.button.terminal"), AllIcons.Nodes.Console) { task()?.let { WranglerActions.openTerminal(project, it) } })
+                add(button(WranglerBundle.message("chatEditor.button.uncommittedChanges"), AllIcons.Actions.Diff) {
                     task()?.let { io.github.mlehmoine.wrangler.ui.WorktreeViews.showChanges(project, it, io.github.mlehmoine.wrangler.git.CompareWith.Head) }
                 })
-                add(button("Branch History", AllIcons.Vcs.History) { task()?.let { io.github.mlehmoine.wrangler.ui.WorktreeViews.showBranchHistory(project, it) } })
-                add(button("New Session", AllIcons.General.Add) { sessions.newSession(taskId) })
-                add(button("Stop Agent", AllIcons.Actions.Cancel) { sessions.stop(taskId) })
+                add(button(WranglerBundle.message("chatEditor.button.branchHistory"), AllIcons.Vcs.History) { task()?.let { io.github.mlehmoine.wrangler.ui.WorktreeViews.showBranchHistory(project, it) } })
+                add(button(WranglerBundle.message("chatEditor.button.newSession"), AllIcons.General.Add) { sessions.newSession(taskId) })
+                add(button(WranglerBundle.message("chatEditor.button.stopAgent"), AllIcons.Actions.Cancel) { sessions.stop(taskId) })
             }, BorderLayout.EAST)
         }
 
@@ -253,18 +255,18 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
             val running = s.session.running
             sync(modeCombo, sessions.availableModes(taskId, s),
                 if (running && s.currentMode != null) s.currentMode else sessions.preferredMode(taskId)) { it.id }
-            modeCombo.toolTipText = if (running) "Agent permission mode" else "Permission mode the agent starts in"
+            modeCombo.toolTipText = if (running) WranglerBundle.message("chatEditor.mode.tooltip") else WranglerBundle.message("chatEditor.mode.tooltipNotRunning")
 
             val model = sync(modelCombo, sessions.availableModels(taskId, s),
                 if (running && s.currentModel != null) s.currentModel else sessions.preferredModel(taskId) ?: "default") { it.id }
             modelCombo.toolTipText = listOfNotNull(
-                if (running) "Model" else "Model the agent starts with",
+                if (running) WranglerBundle.message("chatEditor.model.tooltip") else WranglerBundle.message("chatEditor.model.tooltipNotRunning"),
                 model?.description?.takeIf { model.id != "default" },
             ).joinToString(": ")
 
             sync(effortCombo, sessions.availableEfforts(taskId, s),
                 if (running && s.currentEffort != null) s.currentEffort else sessions.preferredEffort(taskId) ?: "default") { it.id }
-            effortCombo.toolTipText = if (running) "Effort (thinking) level for this model" else "Effort level the agent starts with"
+            effortCombo.toolTipText = if (running) WranglerBundle.message("chatEditor.effort.tooltip") else WranglerBundle.message("chatEditor.effort.tooltipNotRunning")
         } finally {
             updatingModes = false
         }
@@ -305,21 +307,25 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         // The label comes from the agent: escaped, so it can't be HTML.
         accountLabel.text = s.account?.let { a ->
             io.github.mlehmoine.wrangler.ui.Html.plain(when {
-                !a.authenticated -> "Not logged in"
+                !a.authenticated -> WranglerBundle.message("chatEditor.account.notLoggedIn")
                 a.subscription -> a.label
-                else -> "${a.label} (${a.kind}, not a subscription)"
+                else -> WranglerBundle.message("chatEditor.account.notSubscription", a.label, a.kind)
             })
         } ?: ""
         accountLabel.foreground = if (s.account?.let { it.subscription && it.authenticated } == false) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getContextHelpForeground()
-        accountLabel.toolTipText = s.account?.let { if (it.subscription) "Using a Claude subscription login" else "Not using a Claude subscription: usage may be billed to an API key" }
+        accountLabel.toolTipText = s.account?.let { if (it.subscription) WranglerBundle.message("chatEditor.account.tooltipSubscription") else WranglerBundle.message("chatEditor.account.tooltipNotSubscription") }
         statusLabel.text = when (val st = s.session) {
-            SessionState.NotStarted -> "Not started"
-            SessionState.Starting -> "Starting…"
-            SessionState.Working -> "Working"
-            SessionState.AwaitingPermission -> "Needs attention"
-            SessionState.Idle -> "Idle"
-            is SessionState.Ended -> "Agent ${st.reason.name.lowercase()}"
-        } + (s.usage?.let { "  ·  ${"%,d".format(it.usedTokens)} tokens" + (it.cost?.let { c -> " · $c" } ?: "") } ?: "")
+            SessionState.NotStarted -> WranglerBundle.message("chatEditor.status.notStarted")
+            SessionState.Starting -> WranglerBundle.message("chatEditor.status.starting")
+            SessionState.Working -> WranglerBundle.message("chatEditor.status.working")
+            SessionState.AwaitingPermission -> WranglerBundle.message("chatEditor.status.needsAttention")
+            SessionState.Idle -> WranglerBundle.message("chatEditor.status.idle")
+            is SessionState.Ended -> when (st.reason) {
+                EndReason.STOPPED -> WranglerBundle.message("chatEditor.status.agentStopped")
+                EndReason.EXITED -> WranglerBundle.message("chatEditor.status.agentExited")
+                EndReason.FAILED -> WranglerBundle.message("chatEditor.status.agentFailed")
+            }
+        } + (s.usage?.let { "  ·  " + WranglerBundle.message("chatEditor.status.tokens", "%,d".format(it.usedTokens)) + (it.cost?.let { c -> " · $c" } ?: "") } ?: "")
         statusLabel.foreground = if (s.session is SessionState.AwaitingPermission) JBUI.CurrentTheme.Label.warningForeground() else UIUtil.getLabelForeground()
         updateButtons(s)
         // The tab's title and icon follow the session's state; not every streamed token.
@@ -332,14 +338,14 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     }
 
     private fun updateHeader(t: TaskRecord?) {
-        if (t == null) { title.text = "Task removed"; return }
+        if (t == null) { title.text = WranglerBundle.message("chatEditor.title.taskRemoved"); return }
         updateModes(chatState.value)
         // Names and branches are text, never HTML (a label renders "<html>…" as HTML).
-        title.text = io.github.mlehmoine.wrangler.ui.Html.plain(t.name + if (t.mainCheckout) "  (main checkout)" else "")
-        val parts = mutableListOf(t.branch.ifEmpty { "(detached)" })
+        title.text = io.github.mlehmoine.wrangler.ui.Html.plain(if (t.mainCheckout) WranglerBundle.message("chatEditor.title.mainCheckout", t.name) else t.name)
+        val parts = mutableListOf(t.branch.ifEmpty { WranglerBundle.message("chatEditor.subtitle.detached") })
         t.ticketId?.let { parts += it }
         t.info.forEach { (k, v) -> parts += "$k=$v" }
-        chatState.value.title?.let { parts += "'$it'" }
+        chatState.value.title?.let { parts += WranglerBundle.message("chatEditor.subtitle.title", it) }
         subtitle.text = io.github.mlehmoine.wrangler.ui.Html.plain(parts.joinToString("  ·  "))
         subtitle.toolTipText = t.worktreePath
         ChatFiles.getInstance(project).updatePresentation(taskId)
@@ -362,7 +368,7 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
 
     override fun getComponent(): JComponent = root
     override fun getPreferredFocusedComponent(): JComponent = prompt
-    override fun getName() = "Chat"
+    override fun getName() = WranglerBundle.message("chatEditor.name")
     override fun getFile() = file
     override fun setState(state: FileEditorState) {}
     override fun isModified() = false

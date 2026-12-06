@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.setup
 
 import kotlinx.serialization.json.Json
+import io.github.mlehmoine.wrangler.WranglerBundle
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -43,12 +44,12 @@ data class WranglerConfig(
             val root = try {
                 JSON.parseToJsonElement(text)
             } catch (e: Exception) {
-                throw WranglerConfigException("$name is not valid JSON: ${e.message}", e)
+                throw WranglerConfigException(WranglerBundle.message("wranglerConfig.invalidJson", name, e.message.toString()), e)
             }
-            if (root !is JsonObject) throw WranglerConfigException("$name must contain a JSON object")
+            if (root !is JsonObject) throw WranglerConfigException(WranglerBundle.message("wranglerConfig.notObject", name))
             val worktree = root["worktree"]
             if (worktree != null && worktree !is JsonObject && worktree !is JsonNull)
-                throw WranglerConfigException("\"worktree\" must be an object")
+                throw WranglerConfigException(WranglerBundle.message("wranglerConfig.worktreeNotObject"))
             val wt = worktree as? JsonObject
             return WranglerConfig(
                 branchTemplate = root.string("branchTemplate"),
@@ -63,8 +64,8 @@ data class WranglerConfig(
 
         private fun JsonObject.string(key: String): String? = when (val v = this[key]) {
             null, JsonNull -> null
-            is JsonPrimitive -> if (v.isString) v.content.takeIf { it.isNotBlank() } else throw WranglerConfigException("\"$key\" must be a string")
-            else -> throw WranglerConfigException("\"$key\" must be a string")
+            is JsonPrimitive -> if (v.isString) v.content.takeIf { it.isNotBlank() } else throw WranglerConfigException(WranglerBundle.message("wranglerConfig.notString", key))
+            else -> throw WranglerConfigException(WranglerBundle.message("wranglerConfig.notString", key))
         }
     }
 }
@@ -78,16 +79,16 @@ data class ScriptCommand(val argv: List<String>) {
             JsonNull -> null
             is JsonPrimitive -> {
                 val s = element.contentOrNull?.takeIf { element.isString && it.isNotBlank() }
-                    ?: throw WranglerConfigException("\"$field\" must be a non-empty string or array of strings")
+                    ?: throw WranglerConfigException(WranglerBundle.message("wranglerConfig.command.notNonEmpty", field))
                 ScriptCommand(listOf(s))
             }
             is JsonArray -> {
                 val argv = element.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content
-                    ?: throw WranglerConfigException("\"$field\" array must contain only strings") }
-                if (argv.isEmpty() || argv[0].isBlank()) throw WranglerConfigException("\"$field\" array must not be empty")
+                    ?: throw WranglerConfigException(WranglerBundle.message("wranglerConfig.command.onlyStrings", field)) }
+                if (argv.isEmpty() || argv[0].isBlank()) throw WranglerConfigException(WranglerBundle.message("wranglerConfig.command.empty", field))
                 ScriptCommand(argv)
             }
-            else -> throw WranglerConfigException("\"$field\" must be a string or array of strings")
+            else -> throw WranglerConfigException(WranglerBundle.message("wranglerConfig.command.wrongType", field))
         }
     }
 }

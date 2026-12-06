@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.git
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import java.nio.file.Path
 
 data class AheadBehind(val ahead: Int, val behind: Int)
@@ -15,7 +16,7 @@ sealed interface BranchCheck {
     companion object {
         /** In-memory check against pre-loaded branch lists (used live by the New Task dialog). */
         fun of(branch: String, locals: Collection<String>, remotes: Collection<String>): BranchCheck {
-            if (!GitRefNames.isValidBranch(branch)) return Invalid("\"$branch\" is not a valid branch name")
+            if (!GitRefNames.isValidBranch(branch)) return Invalid(WranglerBundle.message("worktreeOps.invalidBranch", branch))
             if (branch in locals) return ExistsLocally(branch)
             locals.firstOrNull { branch.startsWith("$it/") || it.startsWith("$branch/") }?.let { return PrefixCollision(it) }
             remotes.firstOrNull { it.substringAfter('/') == branch }?.let { return ExistsOnRemote(it) }
@@ -172,7 +173,7 @@ class WorktreeOps(private val git: GitCli = GitCli()) {
          */
         fun isSafeRef(ref: String) = ref.isNotEmpty() && !ref.startsWith("-")
 
-        fun requireRef(ref: String) = require(isSafeRef(ref)) { "'$ref' is not a valid branch or ref name." }
+        fun requireRef(ref: String) = require(isSafeRef(ref)) { WranglerBundle.message("worktreeOps.invalidRef", ref) }
     }
 }
 

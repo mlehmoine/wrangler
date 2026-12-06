@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.agents
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -147,17 +148,17 @@ sealed interface AgentEvent {
 @Serializable data class SessionModel(val id: String, val name: String, val description: String? = null) {
     /** "Default (recommended)" says nothing about which model it is; its description does ("Opus 5.5"). */
     val label: String get() =
-        if (id == "default" && !description.isNullOrBlank()) "Default (${description})" else name
+        if (id == "default" && !description.isNullOrBlank()) WranglerBundle.message("agentEvent.model.default", description) else name
 }
 
 /** Modes the Claude Code ACP adapter offers, for choosing one before a session has reported its own list. */
 object SessionModes {
     const val AUTO = "auto"
-    val CLAUDE = listOf(
-        SessionMode("default", "Manual", "Always ask before making changes"),
-        SessionMode("acceptEdits", "Accept edits", "Automatically accept all file edits"),
-        SessionMode("plan", "Plan", "Create a plan before making changes"),
-        SessionMode(AUTO, "Auto", "Claude handles permission decisions"),
-        SessionMode("bypassPermissions", "Bypass permissions", "Accepts all permissions"),
+    val CLAUDE: List<SessionMode> get() = listOf(
+        SessionMode("default", WranglerBundle.message("agentEvent.mode.default"), WranglerBundle.message("agentEvent.mode.default.description")),
+        SessionMode("acceptEdits", WranglerBundle.message("agentEvent.mode.acceptEdits"), WranglerBundle.message("agentEvent.mode.acceptEdits.description")),
+        SessionMode("plan", WranglerBundle.message("agentEvent.mode.plan"), WranglerBundle.message("agentEvent.mode.plan.description")),
+        SessionMode(AUTO, WranglerBundle.message("agentEvent.mode.auto"), WranglerBundle.message("agentEvent.mode.auto.description")),
+        SessionMode("bypassPermissions", WranglerBundle.message("agentEvent.mode.bypassPermissions"), WranglerBundle.message("agentEvent.mode.bypassPermissions.description")),
     )
 }

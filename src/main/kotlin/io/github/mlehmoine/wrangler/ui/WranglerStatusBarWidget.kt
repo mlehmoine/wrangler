@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.StatusBar
@@ -20,7 +21,7 @@ import java.awt.event.MouseEvent
 /** DESIGN §5.4: `2 need you · 3 working` in the status bar, nothing when no task needs a look; a click opens the task list. */
 class WranglerStatusBarWidgetFactory : StatusBarWidgetFactory {
     override fun getId() = WranglerStatusBarWidget.ID
-    override fun getDisplayName() = "Wrangler Tasks"
+    override fun getDisplayName() = WranglerBundle.message("wranglerStatusBarWidget.displayName")
     /** Only in git repositories, where Wrangler has tasks. */
     override fun isAvailable(project: Project) = WranglerRepos.getInstance().location(project) != null
     override fun createWidget(project: Project): StatusBarWidget = WranglerStatusBarWidget(project)
@@ -47,7 +48,7 @@ class WranglerStatusBarWidget(private val project: Project) : StatusBarWidget, S
     }
 
     override fun getText(): String = summary.orEmpty()
-    override fun getTooltipText() = "Wrangler tasks: click to show the task list"
+    override fun getTooltipText() = WranglerBundle.message("wranglerStatusBarWidget.tooltip")
     override fun getAlignment() = Component.CENTER_ALIGNMENT
     override fun getClickConsumer(): Consumer<MouseEvent> = Consumer { project.wranglerToolWindow()?.show() }
 

@@ -9,6 +9,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
+import io.github.mlehmoine.wrangler.WranglerBundle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
@@ -63,7 +64,7 @@ class DocumentFileOps(root: Path, private val project: () -> Project?) : ClientF
         }
         withContext(Dispatchers.EDT) {
             LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)
-            WriteCommandAction.writeCommandAction(project).withName("Agent: edit ${file.fileName}").run<Exception> {
+            WriteCommandAction.writeCommandAction(project).withName(WranglerBundle.message("documentFileOps.command.edit", file.fileName.toString())).run<Exception> {
                 val fdm = FileDocumentManager.getInstance()
                 val vf = LocalFileSystem.getInstance().findFileByNioFile(file)
                 if (vf == null) {

@@ -11,6 +11,7 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.vfs.LocalFileSystem
 import io.github.mlehmoine.wrangler.setup.ScriptContext
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.setup.SetupService
 import io.github.mlehmoine.wrangler.tasks.SetupState
 import io.github.mlehmoine.wrangler.tasks.TaskRecord
@@ -93,7 +94,7 @@ class OpenTerminalAction : TaskAction() {
 class RenameTaskAction : TaskAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val t = single(e)!!
-        val name = Messages.showInputDialog(e.project, "Task name (the branch and directory are not renamed):", "Rename Task", null, t.name, null)
+        val name = Messages.showInputDialog(e.project, WranglerBundle.message("taskActions.rename.prompt"), WranglerBundle.message("taskActions.rename.title"), null, t.name, null)
         if (!name.isNullOrBlank()) TaskService.getInstance(e.project!!).rename(t.id, name)
     }
 }
@@ -104,10 +105,10 @@ class MoveToFolderAction : TaskAction() {
         val service = TaskService.getInstance(e.project!!)
         val ids = tasks(e).map { it.id }
         val group = DefaultActionGroup()
-        group.add(DumbAwareAction.create("(No folder)") { service.moveTasksToFolder(ids, null) })
+        group.add(DumbAwareAction.create(WranglerBundle.message("taskActions.moveToFolder.noFolder")) { service.moveTasksToFolder(ids, null) })
         service.model.value.folders.forEach { f -> group.add(DumbAwareAction.create(f.name) { service.moveTasksToFolder(ids, f.id) }) }
         JBPopupFactory.getInstance()
-            .createActionGroupPopup("Move to Folder", group, e.dataContext, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+            .createActionGroupPopup(WranglerBundle.message("taskActions.moveToFolder.title"), group, e.dataContext, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
             .showInBestPositionFor(e.dataContext)
     }
 }
@@ -136,7 +137,7 @@ class ArchiveTaskAction : TaskAction() {
     override fun enabled(e: AnActionEvent) = tasks(e).isNotEmpty()
     override fun update(e: AnActionEvent) {
         super.update(e)
-        e.presentation.text = if (tasks(e).all { it.archived }) "Unarchive" else "Archive"
+        e.presentation.text = if (tasks(e).all { it.archived }) WranglerBundle.message("taskActions.archive.unarchive") else WranglerBundle.message("taskActions.archive.archive")
     }
     override fun actionPerformed(e: AnActionEvent) {
         val service = TaskService.getInstance(e.project!!)
@@ -147,14 +148,14 @@ class ArchiveTaskAction : TaskAction() {
                 // Re-checked by the service for each task: two archived main-checkout tasks can't both come back.
                 try { service.setArchived(t.id, false) } catch (ex: IllegalStateException) {
                     val holder = service.model.value.mainCheckoutHolder
-                    Messages.showWarningDialog(e.project, "'${holder?.name}' is using the main checkout, so '${t.name}' stays archived.", "Unarchive")
+                    Messages.showWarningDialog(e.project, WranglerBundle.message("taskActions.unarchive.mainCheckoutBusy", holder?.name.toString(), t.name), WranglerBundle.message("taskActions.archive.unarchive"))
                 }
             }
         } else {
             // Archive stops agents, but never while one is Working (DESIGN §3.6, §3.8).
             val busy = tasks(e).filter { sessions.status(it.id).busy }
             if (busy.isNotEmpty()) {
-                Messages.showWarningDialog(e.project, "The agent is working in '${busy.first().name}'. Interrupt or stop it first.", "Archive")
+                Messages.showWarningDialog(e.project, WranglerBundle.message("taskActions.archive.busy", busy.first().name), WranglerBundle.message("taskActions.archive.archive"))
                 return
             }
             tasks(e).forEach { sessions.stop(it.id); service.setArchived(it.id, true) }
@@ -177,10 +178,10 @@ class AdoptWorktreeAction : DumbAwareAction() {
         // already be set up by hand, and the script could overwrite that (an .env, say).
         val setup = service.repoRoot()?.let { service.setupCommand(service.config(it)) }
         val runSetup = if (setup == null) false else when (Messages.showDialog(project,
-            "Adopt ${wt.path} as a task?\n\n" +
-                "This project has a setup script (${setup.argv.joinToString(" ")}). Wrangler never ran it in this worktree. " +
-                "Run it now? It may overwrite files the worktree already has, such as .env.",
-            "Adopt Worktree", arrayOf("Adopt and Run Setup", "Adopt Only", "Cancel"), 1, Messages.getQuestionIcon())) {
+            WranglerBundle.message("taskActions.adopt.message", wt.path, setup.argv.joinToString(" ")),
+            WranglerBundle.message("taskActions.adopt.title"),
+            arrayOf(WranglerBundle.message("taskActions.adopt.runSetup"), WranglerBundle.message("taskActions.adopt.only"), WranglerBundle.message("taskActions.cancel")),
+            1, Messages.getQuestionIcon())) {
             0 -> true
             1 -> false
             else -> return
@@ -191,7 +192,7 @@ class AdoptWorktreeAction : DumbAwareAction() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: e.toString(), "Could not Adopt Worktree") }
+                withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: e.toString(), WranglerBundle.message("taskActions.adopt.failed")) }
                 return@launch
             }
             if (runSetup) SetupService.getInstance(project).runSetup(task, explicit = true)
@@ -222,12 +223,10 @@ class WatchTerminalAgentAction : ToggleAction() {
             withContext(Dispatchers.EDT) {
                 val error = result.exceptionOrNull()
                 when {
-                    error != null -> Messages.showErrorDialog(project, "Could not change the hooks in ${io.github.mlehmoine.wrangler.agents.ClaudeHooks.SETTINGS}: ${error.message}", "Watch Agents in Terminal")
+                    error != null -> Messages.showErrorDialog(project, WranglerBundle.message("taskActions.watch.hooksFailed", io.github.mlehmoine.wrangler.agents.ClaudeHooks.SETTINGS, error.message.toString()), WranglerBundle.message("taskActions.watch.title"))
                     state -> com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
-                        .createNotification("Watching '${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task.name)}'",
-                            "Claude Code started in this task's worktree now shows its status in the task list and its conversation " +
-                                "in the chat (already running? restart it to pick up the hooks). Other agents, such as Gemini CLI or " +
-                                "Codex, show as running.", com.intellij.notification.NotificationType.INFORMATION)
+                        .createNotification(WranglerBundle.message("taskActions.watch.notification.title", com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task.name)),
+                            WranglerBundle.message("taskActions.watch.notification.body"), com.intellij.notification.NotificationType.INFORMATION)
                         .notify(project)
                 }
             }
@@ -249,22 +248,22 @@ class ContinueInTerminalAction : TaskAction() {
         val task = single(e) ?: return
         val ctx = io.github.mlehmoine.wrangler.repo.WranglerProject.getInstance(project).context
         ctx.scope.launch {
-            suspend fun fail(text: String) = withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, text, "Continue in Terminal") }
+            suspend fun fail(text: String) = withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, text, WranglerBundle.message("taskActions.continue.title")) }
             val claude = io.github.mlehmoine.wrangler.agents.CommandAgent.resolve("claude")
-                ?: return@launch fail("Claude Code's command, claude, is not on the shell PATH. Install Claude Code, then try again.")
+                ?: return@launch fail(WranglerBundle.message("taskActions.continue.noClaude"))
             // The id comes from the agent and goes on a command line: only what a session id looks like.
-            val id = task.sessionIds.last().takeIf { SESSION_ID.matches(it) } ?: return@launch fail("This chat's session id cannot be resumed in a terminal.")
+            val id = task.sessionIds.last().takeIf { SESSION_ID.matches(it) } ?: return@launch fail(WranglerBundle.message("taskActions.continue.badSessionId"))
             if (io.github.mlehmoine.wrangler.agents.ClaudeSessions.transcript(id) == null)
-                return@launch fail("Claude Code has no saved transcript for this chat's session, so claude --resume cannot continue it. " +
-                    "(This happens after a plan is accepted with a fresh context.)")
+                return@launch fail(WranglerBundle.message("taskActions.continue.noTranscript"))
             if (ctx.sessions.status(task.id).busy) {
                 val stop = withContext(Dispatchers.EDT) {
-                    Messages.showYesNoDialog(project, "The agent is working in '${task.name}'. Stop it and continue in the terminal?",
-                        "Continue in Terminal", "Stop and Continue", "Cancel", Messages.getQuestionIcon()) == Messages.YES
+                    Messages.showYesNoDialog(project, WranglerBundle.message("taskActions.continue.busy", task.name),
+                        WranglerBundle.message("taskActions.continue.title"), WranglerBundle.message("taskActions.continue.stopAndContinue"),
+                        WranglerBundle.message("taskActions.cancel"), Messages.getQuestionIcon()) == Messages.YES
                 }
                 if (!stop) return@launch
             }
-            ctx.sessions.handOffToTerminal(task.id) ?: return@launch fail("This chat has no Claude Code session to continue.")
+            ctx.sessions.handOffToTerminal(task.id) ?: return@launch fail(WranglerBundle.message("taskActions.continue.noSession"))
             if (!task.mainCheckout && !task.observed) runCatching { ctx.observed.enable(task) }
             withContext(Dispatchers.EDT) {
                 val exe = claude.toString()
@@ -272,7 +271,7 @@ class ContinueInTerminalAction : TaskAction() {
                     else "'${exe.replace("'", "'\\''")}' --resume $id"
                 @Suppress("DEPRECATION")
                 org.jetbrains.plugins.terminal.TerminalToolWindowManager.getInstance(project)
-                    .createShellWidget(task.worktreePath, "Claude: ${task.name}", true, true)
+                    .createShellWidget(task.worktreePath, WranglerBundle.message("taskActions.continue.terminalTab", task.name), true, true)
                     .sendCommandToExecute(line)
             }
         }
@@ -292,9 +291,9 @@ class TakeOverInChatAction : TaskAction() {
         val id = ctx.observed.endedSessionId(task.id)
         if (id == null) {
             Messages.showInfoMessage(project,
-                if (ctx.observed.isLive(task.id)) "${ctx.observed.liveAgent(task.id)} is still running in the terminal. Exit it there first (/exit), then take over."
-                else "No Claude Code session has run in this task's terminal since Wrangler started watching it.",
-                "Take Over in Chat")
+                if (ctx.observed.isLive(task.id)) WranglerBundle.message("taskActions.takeOver.stillRunning", ctx.observed.liveAgent(task.id).toString())
+                else WranglerBundle.message("taskActions.takeOver.noSession"),
+                WranglerBundle.message("taskActions.takeOver.title"))
             return
         }
         ctx.sessions.takeOver(task.id, id)
@@ -332,7 +331,11 @@ class FilterGroup : DefaultActionGroup() {
 
     init {
         TaskFilter.entries.forEach { f ->
-            add(object : ToggleAction(f.name.lowercase().replaceFirstChar { it.uppercase() }) {
+            add(object : ToggleAction(when (f) {
+                TaskFilter.ACTIVE -> WranglerBundle.message("taskActions.filter.active")
+                TaskFilter.ARCHIVED -> WranglerBundle.message("taskActions.filter.archived")
+                TaskFilter.ALL -> WranglerBundle.message("taskActions.filter.all")
+            }) {
                 override fun getActionUpdateThread() = ActionUpdateThread.BGT
                 override fun isSelected(e: AnActionEvent) = e.project?.let { WranglerViewState.getInstance(it).filter.value == f } == true
                 override fun setSelected(e: AnActionEvent, state: Boolean) {
@@ -349,7 +352,7 @@ class NewFolderAction : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = !inWorktreeWindow(e) }
     override fun actionPerformed(e: AnActionEvent) {
-        val name = Messages.showInputDialog(e.project, "Folder name:", "New Folder", null)
+        val name = Messages.showInputDialog(e.project, WranglerBundle.message("taskActions.folderName"), WranglerBundle.message("taskActions.newFolder.title"), null)
         if (!name.isNullOrBlank()) TaskService.getInstance(e.project!!).createFolder(name)
     }
 }
@@ -362,7 +365,7 @@ abstract class FolderAction : DumbAwareAction() {
 class RenameFolderAction : FolderAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val f = e.getData(WranglerDataKeys.FOLDER) ?: return
-        val name = Messages.showInputDialog(e.project, "Folder name:", "Rename Folder", null, f.name, null)
+        val name = Messages.showInputDialog(e.project, WranglerBundle.message("taskActions.folderName"), WranglerBundle.message("taskActions.renameFolder.title"), null, f.name, null)
         if (!name.isNullOrBlank()) TaskService.getInstance(e.project!!).renameFolder(f.id, name)
     }
 }
@@ -372,9 +375,10 @@ class DeleteFolderAction : FolderAction() {
         val f = e.getData(WranglerDataKeys.FOLDER) ?: return
         val service = TaskService.getInstance(e.project!!)
         val n = service.model.value.tasks.count { it.folderId == f.id }
-        val msg = if (n == 0) "Delete folder '${f.name}'?"
-        else "Delete folder '${f.name}'? Its $n task${if (n == 1) "" else "s"} will move to ungrouped; no tasks are removed."
-        if (Messages.showOkCancelDialog(e.project, msg, "Delete Folder", "Delete", "Cancel", null) == Messages.OK) service.deleteFolder(f.id)
+        val msg = if (n == 0) WranglerBundle.message("taskActions.deleteFolder.confirmEmpty", f.name)
+        else WranglerBundle.message("taskActions.deleteFolder.confirm", f.name, n)
+        if (Messages.showOkCancelDialog(e.project, msg, WranglerBundle.message("taskActions.deleteFolder.title"),
+                WranglerBundle.message("taskActions.deleteFolder.delete"), WranglerBundle.message("taskActions.cancel"), null) == Messages.OK) service.deleteFolder(f.id)
     }
 }
 

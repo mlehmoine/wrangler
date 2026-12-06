@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.git.WorktreeInfo
 import io.github.mlehmoine.wrangler.repo.RepoLocator
 import io.github.mlehmoine.wrangler.tasks.WranglerModel
@@ -54,10 +55,10 @@ object TaskTreeModel {
         val s = (now - millis) / 1000
         return when {
             millis <= 0 -> ""
-            s < 60 -> "just now"
-            s < 3600 -> "${s / 60}m"
-            s < 86_400 -> "${s / 3600}h"
-            else -> "${s / 86_400}d"
+            s < 60 -> WranglerBundle.message("taskTreeModel.ago.justNow")
+            s < 3600 -> WranglerBundle.message("taskTreeModel.ago.minutes", (s / 60).toString())
+            s < 86_400 -> WranglerBundle.message("taskTreeModel.ago.hours", (s / 3600).toString())
+            else -> WranglerBundle.message("taskTreeModel.ago.days", (s / 86_400).toString())
         }
     }
 }

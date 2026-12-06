@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.agents.acp
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,7 +93,7 @@ class JsonRpcConnection(
                 val error = msg["error"] as? JsonObject
                 if (error != null) {
                     deferred.completeExceptionally(
-                        RpcException((error["code"] as? JsonPrimitive)?.intOrNull ?: -32603, (error["message"] as? JsonPrimitive)?.content ?: "error")
+                        RpcException((error["code"] as? JsonPrimitive)?.intOrNull ?: -32603, (error["message"] as? JsonPrimitive)?.content ?: WranglerBundle.message("jsonRpcConnection.error.unknown"))
                     )
                 } else {
                     val result = msg["result"] ?: JsonNull
@@ -118,7 +119,7 @@ class JsonRpcConnection(
             try {
                 sendOnIo(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("method", method); put("params", params) })
             } catch (e: java.io.IOException) {
-                throw RpcException(CONNECTION_CLOSED, "Connection closed: ${e.message}")
+                throw RpcException(CONNECTION_CLOSED, WranglerBundle.message("jsonRpcConnection.error.closedWithReason", e.message.orEmpty()))
             }
             deferred.await()
         } finally {
@@ -146,7 +147,7 @@ class JsonRpcConnection(
         runCatching { synchronized(writer) { writer.close() } }
     }
 
-    private fun connectionClosed() = RpcException(CONNECTION_CLOSED, "Connection closed")
+    private fun connectionClosed() = RpcException(CONNECTION_CLOSED, WranglerBundle.message("jsonRpcConnection.error.closed"))
 
     private fun errorResponse(id: JsonElement, code: Int, message: String) = buildJsonObject {
         put("jsonrpc", "2.0"); put("id", id)

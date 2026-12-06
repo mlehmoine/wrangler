@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.util.childScope
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
@@ -57,7 +58,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
             val path = getPathForLocation(event.x, event.y) ?: return null
             return when (val item = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
                 is TreeItem.Task -> TaskTooltip.html(item.task, wranglerModel)
-                is TreeItem.UnmanagedWorktree -> "<html>${Html.escape(item.worktree.path)}<br>Created outside Wrangler — right-click to adopt</html>"
+                is TreeItem.UnmanagedWorktree -> "<html>${Html.escape(item.worktree.path)}<br>" + WranglerBundle.message("taskTreePanel.unmanaged.tooltip") + "</html>"
                 // Detail lines quote the agent (its current tool call, its last reply): never HTML.
                 is TreeItem.Detail -> Html.plain(item.line.text)
                 else -> null
@@ -296,7 +297,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
                     val t = o.task
                     icon = WranglerIcons.status(wranglerModel.status(t))
                     append(t.name)
-                    if (t.mainCheckout) append("  main", SimpleTextAttributes.GRAYED_BOLD_ATTRIBUTES)
+                    if (t.mainCheckout) append("  " + WranglerBundle.message("taskTreePanel.mainBadge"), SimpleTextAttributes.GRAYED_BOLD_ATTRIBUTES)
                     wranglerModel.agents[t.id]?.subagents?.size?.takeIf { it > 0 && !t.archived }?.let { n ->
                         append("  " + subagentCount(n), SimpleTextAttributes.GRAYED_ATTRIBUTES)
                     }
@@ -304,7 +305,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
                 }
                 is TreeItem.Unmanaged -> {
                     icon = com.intellij.icons.AllIcons.Vcs.Branch
-                    append("Unmanaged worktrees", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    append(WranglerBundle.message("taskTreePanel.unmanaged.group"), SimpleTextAttributes.GRAYED_ATTRIBUTES)
                 }
                 is TreeItem.Detail -> {
                     val line = o.line
@@ -326,7 +327,7 @@ class TaskTreePanel(private val project: Project, parent: Disposable) : SimpleTo
                 }
                 is TreeItem.UnmanagedWorktree -> {
                     icon = com.intellij.icons.AllIcons.Nodes.Folder
-                    append(o.worktree.branch ?: "(detached)")
+                    append(o.worktree.branch ?: WranglerBundle.message("taskTreePanel.detached"))
                     append("  " + o.worktree.path, SimpleTextAttributes.GRAYED_ATTRIBUTES)
                 }
                 else -> {}

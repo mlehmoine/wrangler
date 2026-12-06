@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.agents
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -99,7 +100,7 @@ object ClaudeHooks {
 
     private fun parse(text: String?): JsonObject =
         if (text.isNullOrBlank()) JsonObject(emptyMap())
-        else JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error("$SETTINGS is not a JSON object")
+        else JsonFields.LENIENT.parseToJsonElement(text) as? JsonObject ?: error(WranglerBundle.message("observedMode.error.notObject", SETTINGS))
 
     private fun withoutOurs(root: JsonObject): JsonObject {
         val hooks = root["hooks"] as? JsonObject ?: return root
@@ -143,7 +144,7 @@ data class ObservedState(
                 val input = e["tool_input"] as? JsonObject
                 val plan = if (str("tool_name") == "TodoWrite") planItems(input)?.let(SessionManager::planProgress) else base.plan
                 val started = if (str("tool_name") in io.github.mlehmoine.wrangler.agents.acp.AcpUpdates.SUBAGENT_TOOLS)
-                    base.subagents + ((str("tool_use_id") ?: "t$t") to ((input?.get("description") as? JsonPrimitive)?.content ?: "Sub-agent"))
+                    base.subagents + ((str("tool_use_id") ?: "t$t") to ((input?.get("description") as? JsonPrimitive)?.content ?: WranglerBundle.message("observedMode.subagent")))
                     else base.subagents
                 base.copy(state = SessionState.Working, activity = describeTool(str("tool_name"), input), plan = plan,
                     turnStartedAt = base.turnStartedAt ?: t, subagents = started)
@@ -154,7 +155,7 @@ data class ObservedState(
                 "idle_prompt" -> base.copy(state = SessionState.Idle)
                 // Older Claude Code sends no type, only for permission prompts.
                 "permission_prompt", "elicitation_dialog", null ->
-                    base.copy(state = SessionState.AwaitingPermission, activity = "Waiting for approval: " + (str("message") ?: "a permission request"))
+                    base.copy(state = SessionState.AwaitingPermission, activity = WranglerBundle.message("agentStatus.waitingForApproval", str("message") ?: WranglerBundle.message("observedMode.status.awaitingApproval.default")))
                 else -> base   // e.g. auth_success: nothing for you to do
             }
             // The turn is over: any sub-agent it waited for is done (one whose PostToolUse never came, e.g. interrupted).
@@ -182,13 +183,13 @@ data class ObservedState(
             fun file(key: String) = s(key)?.let { runCatching { Path.of(it).fileName?.toString() }.getOrNull() ?: it }
             return when (name) {
                 null -> null
-                "Bash" -> s("command")?.lineSequence()?.firstOrNull()?.take(80)?.let { "Running $it" } ?: "Running a command"
-                "Edit", "MultiEdit", "Write", "NotebookEdit" -> "Editing " + (file("file_path") ?: file("notebook_path") ?: "a file")
-                "Read" -> "Reading " + (file("file_path") ?: "a file")
-                "Grep", "Glob" -> "Searching" + (s("pattern")?.let { " for $it" } ?: "")
-                "WebFetch", "WebSearch" -> "Searching the web"
-                "TodoWrite" -> "Updating the plan"
-                "Task", "Agent" -> s("description")?.let { "Agent: $it" } ?: "Running an agent"
+                "Bash" -> s("command")?.lineSequence()?.firstOrNull()?.take(80)?.let { WranglerBundle.message("observedMode.tool.running", it) } ?: WranglerBundle.message("observedMode.tool.runningCommand")
+                "Edit", "MultiEdit", "Write", "NotebookEdit" -> WranglerBundle.message("observedMode.tool.editing", file("file_path") ?: file("notebook_path") ?: WranglerBundle.message("observedMode.tool.aFile"))
+                "Read" -> WranglerBundle.message("observedMode.tool.reading", file("file_path") ?: WranglerBundle.message("observedMode.tool.aFile"))
+                "Grep", "Glob" -> s("pattern")?.let { WranglerBundle.message("observedMode.tool.searchingFor", it) } ?: WranglerBundle.message("observedMode.tool.searching")
+                "WebFetch", "WebSearch" -> WranglerBundle.message("observedMode.tool.searchingWeb")
+                "TodoWrite" -> WranglerBundle.message("observedMode.tool.updatingPlan")
+                "Task", "Agent" -> s("description")?.let { WranglerBundle.message("observedMode.tool.agent", it) } ?: WranglerBundle.message("observedMode.tool.runningAgent")
                 else -> name
             }
         }
@@ -273,7 +274,7 @@ object ClaudeTranscript {
 
     private fun toolUse(c: JsonObject, t: Long): List<AgentEvent> {
         val id = (c["id"] as? JsonPrimitive)?.content ?: return emptyList()
-        val name = (c["name"] as? JsonPrimitive)?.content ?: "Tool"
+        val name = (c["name"] as? JsonPrimitive)?.content ?: WranglerBundle.message("observedMode.tool.default")
         val input = c["input"] as? JsonObject
         fun s(key: String) = (input?.get(key) as? JsonPrimitive)?.content
         if (name == "TodoWrite") return listOfNotNull(ObservedState.planItems(input)?.let { AgentEvent.PlanUpdated(it, t) })

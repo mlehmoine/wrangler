@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.intellij.ide.BrowserUtil
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.FileDiff
 import io.github.mlehmoine.wrangler.agents.PlanItem
 import io.github.mlehmoine.wrangler.agents.SessionState
@@ -108,7 +109,7 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
     }
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Send a message to start the agent in this task's worktree.", color = JewelTheme.globalColors.text.info)
+            Text(WranglerBundle.message("chatTranscript.empty"), color = JewelTheme.globalColors.text.info)
         }
         return
     }
@@ -129,8 +130,8 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
 /** A terminal session's conversation, under a note saying it's read-only and how to continue it here. */
 internal fun terminalItems(view: TerminalView?): List<ChatItem> {
     view ?: return emptyList()
-    val header = if (view.live) "Claude Code is running in this task's terminal. Its conversation is shown here read-only."
-        else "Claude Code's session in the terminal has ended. Use Take Over in Chat (task menu) to continue it here."
+    val header = if (view.live) WranglerBundle.message("chatTranscript.terminal.live")
+        else WranglerBundle.message("chatTranscript.terminal.ended")
     return listOf(ChatItem.SystemNote("term-header-${view.live}", header)) + view.items
 }
 
@@ -144,7 +145,7 @@ private fun UserMessage(m: ChatItem.UserMsg) {
     ) {
         Box(Modifier.width(4.dp).fillMaxHeight().background(accent, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp)))
         Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text("You", color = accent, fontWeight = FontWeight.Bold)
+            Text(WranglerBundle.message("chatTranscript.you"), color = accent, fontWeight = FontWeight.Bold)
             SelectionContainer { Text(m.text, fontWeight = FontWeight.Medium) }
         }
     }
@@ -183,7 +184,7 @@ private fun openLink(url: String, onOpenPath: (String) -> Unit) {
         is LinkAction.Browse -> BrowserUtil.browse(action.url)
         is LinkAction.OpenFile -> onOpenPath(action.path)
         is LinkAction.Confirm -> if (com.intellij.openapi.ui.Messages.showYesNoDialog(
-                "The agent's link opens:\n\n${action.url}\n\nOpen it?", "Open Link?", com.intellij.openapi.ui.Messages.getWarningIcon(),
+                WranglerBundle.message("chatTranscript.openLink.message", action.url), WranglerBundle.message("chatTranscript.openLink.title"), com.intellij.openapi.ui.Messages.getWarningIcon(),
             ) == com.intellij.openapi.ui.Messages.YES) BrowserUtil.browse(action.url)
         LinkAction.Nothing -> {}
     }
@@ -204,7 +205,7 @@ private fun ThoughtItem(t: ChatItem.Thought) {
     var expanded by rememberSaveable(t.key) { mutableStateOf(false) }
     val info = JewelTheme.globalColors.text.info
     Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
-        Text(if (expanded) "▾ Thinking" else "▸ Thinking", color = info, fontStyle = FontStyle.Italic)
+        Text((if (expanded) "▾ " else "▸ ") + WranglerBundle.message("chatTranscript.thinking"), color = info, fontStyle = FontStyle.Italic)
         if (expanded) SelectionContainer { Text(t.text, color = info, fontStyle = FontStyle.Italic, modifier = Modifier.padding(start = 12.dp)) }
     }
 }
@@ -222,7 +223,7 @@ private fun ToolCardItem(c: ChatItem.ToolCard, onOpenPath: (String) -> Unit, chi
         ) {
             Text(statusGlyph(c.status), color = statusColor(c.status))
             Spacer(Modifier.width(6.dp))
-            Text(if (c.subagent) "Sub-agent" else kindLabel(c.kind), color = JewelTheme.globalColors.text.info)
+            Text(if (c.subagent) WranglerBundle.message("chatTranscript.subagent") else kindLabel(c.kind), color = JewelTheme.globalColors.text.info)
             Spacer(Modifier.width(6.dp))
             Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
             c.durationMs?.let { Text(formatDuration(it), color = JewelTheme.globalColors.text.info) }
@@ -251,7 +252,7 @@ private fun PermissionCardItem(p: ChatItem.PermissionCard, onPermission: (String
     val pending = p.outcome == null
     val border = if (pending) JewelTheme.globalColors.text.warning else JewelTheme.globalColors.borders.normal
     Column(Modifier.fillMaxWidth().border(if (pending) 2.dp else 1.dp, border, CardShape).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(if (pending) "Permission needed" else "Permission", color = JewelTheme.globalColors.text.info)
+        Text(if (pending) WranglerBundle.message("chatTranscript.permission.pending") else WranglerBundle.message("chatTranscript.permission.resolved"), color = JewelTheme.globalColors.text.info)
         Text(p.title, fontWeight = FontWeight.Bold)
         p.diffs.forEach { DiffView(it, onOpenPath) }
         if (p.diffs.isEmpty()) p.detail?.let { CodeBlock(it) }
@@ -289,7 +290,7 @@ private fun PlanPanel(plan: List<PlanItem>) {
             .clickable { expanded = !expanded }.padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         val current = plan.firstOrNull { it.status == "in_progress" }?.text
-        Text("Plan $done/${plan.size}" + (current?.let { " — $it" } ?: ""), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(WranglerBundle.message("chatTranscript.plan", done.toString(), plan.size.toString()) + (current?.let { " — $it" } ?: ""), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (expanded) plan.forEach { item ->
             val glyph = when (item.status) { "completed" -> "✓"; "in_progress" -> "▶"; else -> "○" }
             Text("$glyph ${item.text}", color = if (item.status == "completed") JewelTheme.globalColors.text.info else Color.Unspecified)
@@ -303,9 +304,9 @@ private fun WorkingFooter(state: ChatState) {
     if (state.session !is SessionState.Working && state.session !is SessionState.AwaitingPermission) return
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(started) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
-    val label = if (state.session is SessionState.AwaitingPermission) "Waiting for approval" else "Working"
+    val elapsed = formatDuration(now - started)
     Text(
-        "$label… ${formatDuration(now - started)}",
+        if (state.session is SessionState.AwaitingPermission) WranglerBundle.message("chatTranscript.footer.waiting", elapsed) else WranglerBundle.message("chatTranscript.footer.working", elapsed),
         color = JewelTheme.globalColors.text.info,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     )
@@ -364,8 +365,10 @@ private fun statusColor(s: ToolStatus) = when (s) {
 }
 
 private fun kindLabel(kind: String) = when (kind) {
-    "read" -> "Read"; "edit" -> "Edit"; "delete" -> "Delete"; "move" -> "Move"; "search" -> "Search"
-    "execute" -> "Run"; "setup" -> "Setup"; "think" -> "Think"; "fetch" -> "Fetch"; "switch_mode" -> "Mode"; else -> "Tool"
+    "read" -> WranglerBundle.message("chatTranscript.kind.read"); "edit" -> WranglerBundle.message("chatTranscript.kind.edit"); "delete" -> WranglerBundle.message("chatTranscript.kind.delete")
+    "move" -> WranglerBundle.message("chatTranscript.kind.move"); "search" -> WranglerBundle.message("chatTranscript.kind.search"); "execute" -> WranglerBundle.message("chatTranscript.kind.execute")
+    "setup" -> WranglerBundle.message("chatTranscript.kind.setup"); "think" -> WranglerBundle.message("chatTranscript.kind.think"); "fetch" -> WranglerBundle.message("chatTranscript.kind.fetch")
+    "switch_mode" -> WranglerBundle.message("chatTranscript.kind.switchMode"); else -> WranglerBundle.message("chatTranscript.kind.other")
 }
 
 fun formatDuration(ms: Long): String = io.github.mlehmoine.wrangler.ui.TaskDetails.elapsed(ms)

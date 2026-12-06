@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui.chat
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.AgentEvent
 import io.github.mlehmoine.wrangler.agents.EndReason
 import io.github.mlehmoine.wrangler.agents.FileDiff
@@ -117,17 +118,18 @@ class ChatReducer(private val keyPrefix: String = "") {
                 toolIndex.clear(); permissionIndex.clear()
                 state = state.copy(agentId = e.agentId)
                 when {
-                    e.resumed -> note("Session resumed")
-                    sessions > 1 -> note("New session started")
+                    e.resumed -> note(WranglerBundle.message("chatModel.note.sessionResumed"))
+                    sessions > 1 -> note(WranglerBundle.message("chatModel.note.newSession"))
                 }
             }
             is AgentEvent.SessionEnded -> {
                 finishStreaming()
                 closeSession(e.t)
                 val text = when (e.reason) {
-                    EndReason.STOPPED -> "Agent stopped"
-                    EndReason.EXITED -> "Agent exited"
-                    EndReason.FAILED -> "Agent failed" + (e.exitCode?.let { " (exit $it)" } ?: "") + (e.message?.let { ":\n$it" } ?: "")
+                    EndReason.STOPPED -> WranglerBundle.message("chatModel.note.agentStopped")
+                    EndReason.EXITED -> WranglerBundle.message("chatModel.note.agentExited")
+                    EndReason.FAILED -> (e.exitCode?.let { WranglerBundle.message("chatModel.note.agentFailedExit", it.toString()) } ?: WranglerBundle.message("chatModel.note.agentFailed")) +
+                        (e.message?.let { ":\n$it" } ?: "")
                 }
                 note(text, error = e.reason == EndReason.FAILED)
                 state = state.copy(turnStartedAt = null)
@@ -166,7 +168,7 @@ class ChatReducer(private val keyPrefix: String = "") {
                 val card = i?.let { items[it] as? ChatItem.ToolCard }
                 if (card == null) {
                     toolIndex[e.id] = items.size
-                    items += ChatItem.ToolCard(key("tc"), e.id, e.kind ?: "other", e.title ?: "Tool", e.status ?: ToolStatus.IN_PROGRESS,
+                    items += ChatItem.ToolCard(key("tc"), e.id, e.kind ?: "other", e.title ?: WranglerBundle.message("chatModel.tool.defaultTitle"), e.status ?: ToolStatus.IN_PROGRESS,
                         e.locations.orEmpty(), e.output, e.diffs.orEmpty(), e.t, if (e.status?.finished == true) e.t else null,
                         parentId = e.parentId, subagent = e.subagent == true)
                 } else {
@@ -192,10 +194,10 @@ class ChatReducer(private val keyPrefix: String = "") {
             is AgentEvent.PermissionResolved -> {
                 val i = permissionIndex[e.requestId] ?: return
                 val card = items[i] as? ChatItem.PermissionCard ?: return
-                items[i] = card.copy(outcome = card.options.firstOrNull { it.id == e.optionId }?.name ?: "Cancelled")
+                items[i] = card.copy(outcome = card.options.firstOrNull { it.id == e.optionId }?.name ?: WranglerBundle.message("chatModel.permission.cancelled"))
             }
             is AgentEvent.TurnStarted -> {
-                if (e.autonomous) { finishStreaming(); note("The agent carried on by itself") }
+                if (e.autonomous) { finishStreaming(); note(WranglerBundle.message("chatModel.note.carriedOn")) }
                 state = state.copy(turnStartedAt = e.t)
             }
             is AgentEvent.TurnEnded -> {
@@ -204,9 +206,9 @@ class ChatReducer(private val keyPrefix: String = "") {
                 cancelOpenPermissions()
                 when (e.stopReason) {
                     "end_turn" -> {}
-                    "cancelled" -> note("Interrupted")
+                    "cancelled" -> note(WranglerBundle.message("chatModel.note.interrupted"))
                     "error" -> {}
-                    else -> note("Turn ended: ${e.stopReason.replace('_', ' ')}")
+                    else -> note(WranglerBundle.message("chatModel.note.turnEnded", e.stopReason.replace('_', ' ')))
                 }
                 state = state.copy(turnStartedAt = null)
             }
@@ -219,7 +221,7 @@ class ChatReducer(private val keyPrefix: String = "") {
             is AgentEvent.Note -> note(e.text)
             is AgentEvent.Account -> {
                 state = state.copy(account = e)
-                if (e.authenticated && !e.subscription) note("Using ${e.label} (${e.kind}), not a Claude subscription login.", error = true)
+                if (e.authenticated && !e.subscription) note(WranglerBundle.message("chatModel.note.notSubscription", e.label, e.kind), error = true)
             }
         }
     }
@@ -235,7 +237,7 @@ class ChatReducer(private val keyPrefix: String = "") {
 
     private fun cancelOpenPermissions() = permissionIndex.values.forEach { i ->
         val c = items[i] as? ChatItem.PermissionCard
-        if (c != null && c.outcome == null) items[i] = c.copy(outcome = "Cancelled")
+        if (c != null && c.outcome == null) items[i] = c.copy(outcome = WranglerBundle.message("chatModel.permission.cancelled"))
     }
 
     private fun note(text: String, error: Boolean = false) { items += ChatItem.SystemNote(key("n"), text, error) }

@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
@@ -77,21 +78,21 @@ class NewTaskDialog internal constructor(
     initialFolderId: String?,
 ) : DialogWrapper(project) {
 
-    internal val taskField = JBTextField().apply { emptyText.text = "Task name, or an issue URL (Linear, GitHub, Jira) and optional title" }
+    internal val taskField = JBTextField().apply { emptyText.text = WranglerBundle.message("newTaskDialog.task.placeholder") }
     private val nameField = JBTextField()
     internal val branchField = JBTextField()
     internal val worktreeField = JBTextField()
     private val branchNote = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
-    internal val useExisting = JBCheckBox("Use existing branch")
-    private val inWorktree = JBRadioButton("New worktree", true)
-    internal val inMain = JBRadioButton("Main checkout")
-    internal val inExisting = JBRadioButton("Existing worktree")
+    internal val useExisting = JBCheckBox(WranglerBundle.message("newTaskDialog.useExistingBranch"))
+    private val inWorktree = JBRadioButton(WranglerBundle.message("newTaskDialog.runIn.newWorktree"), true)
+    internal val inMain = JBRadioButton(WranglerBundle.message("newTaskDialog.runIn.mainCheckout"))
+    internal val inExisting = JBRadioButton(WranglerBundle.message("newTaskDialog.runIn.existingWorktree"))
     internal val existingCombo = ComboBox(ctx.unmanaged.toTypedArray()).apply {
-        renderer = textListCellRenderer { wt -> wt?.let { "${it.branch ?: "(detached)"} — ${it.path}" } ?: "" }
+        renderer = textListCellRenderer { wt -> wt?.let { "${it.branch ?: WranglerBundle.message("newTaskDialog.detached")} — ${it.path}" } ?: "" }
     }
-    internal val runSetupForExisting = JBCheckBox("Run the setup script in it now")
+    internal val runSetupForExisting = JBCheckBox(WranglerBundle.message("newTaskDialog.runSetupNow"))
     private val mainNote = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
-    private val mainNewBranch = JBCheckBox("Create and check out a new branch")
+    private val mainNewBranch = JBCheckBox(WranglerBundle.message("newTaskDialog.mainNewBranch"))
     /** Every branch the base can be, default first: local, then remote. */
     internal val baseChoices = (listOf(ctx.defaultBase) + ctx.localBranches + ctx.remoteBranches).distinct()
     /** Typed into directly; the dropdown lists the branches matching what's typed. */
@@ -111,12 +112,12 @@ class NewTaskDialog internal constructor(
     private var naming = TaskNaming.derive("", null)
 
     init {
-        title = "New Wrangler Task"
-        setOKButtonText("Create Task")
+        title = WranglerBundle.message("newTaskDialog.title")
+        setOKButtonText(WranglerBundle.message("newTaskDialog.ok"))
         ButtonGroup().apply { add(inWorktree); add(inMain); add(inExisting) }
         if (ctx.unmanaged.isEmpty()) {
             inExisting.isEnabled = false
-            inExisting.toolTipText = "Every worktree of this repository already belongs to a task."
+            inExisting.toolTipText = WranglerBundle.message("newTaskDialog.existing.noneLeft")
         }
         ctx.preferredExisting?.let { path ->
             ctx.unmanaged.firstOrNull { io.github.mlehmoine.wrangler.repo.RepoLocator.samePath(it.path, path) }?.let { wt ->
@@ -124,24 +125,24 @@ class NewTaskDialog internal constructor(
                 inExisting.isSelected = true
             }
         }
-        folderCombo.renderer = textListCellRenderer { it?.name ?: "(none)" }
+        folderCombo.renderer = textListCellRenderer { it?.name ?: WranglerBundle.message("newTaskDialog.folder.none") }
         folderCombo.selectedItem = ctx.folders.firstOrNull { it.id == initialFolderId }
 
         if (ctx.mainHolder != null) {
             inMain.isEnabled = false
-            mainNote.text = "In use by '${ctx.mainHolder.name}'"
+            mainNote.text = WranglerBundle.message("newTaskDialog.main.inUse", ctx.mainHolder.name)
         } else {
-            mainNote.text = "Branch: ${ctx.currentBranch ?: "(detached)"} (current)"
+            mainNote.text = WranglerBundle.message("newTaskDialog.main.current", ctx.currentBranch ?: WranglerBundle.message("newTaskDialog.detached"))
         }
         if (!ctx.hasCommits) {
             inWorktree.isEnabled = false
-            inWorktree.toolTipText = "This repository has no commits yet, so there is nothing to branch from."
+            inWorktree.toolTipText = WranglerBundle.message("newTaskDialog.noCommits.tooltip")
             if (inMain.isEnabled) inMain.isSelected = true
             mainNewBranch.isEnabled = false
         }
         if (ctx.mainDirty) {
             mainNewBranch.isEnabled = false
-            mainNewBranch.toolTipText = "The main checkout has uncommitted changes; Wrangler never carries changes across a checkout."
+            mainNewBranch.toolTipText = WranglerBundle.message("newTaskDialog.mainDirty.tooltip")
         }
 
         taskField.document.addDocumentListener(onChange { recompute() })
@@ -157,28 +158,28 @@ class NewTaskDialog internal constructor(
     override fun getPreferredFocusedComponent(): JComponent = taskField
 
     override fun createCenterPanel(): JComponent = panel {
-        row("Task:") { cell(taskField).align(AlignX.FILL) }
+        row(WranglerBundle.message("newTaskDialog.label.task")) { cell(taskField).align(AlignX.FILL) }
         separator()
-        row("Name:") { cell(nameField).align(AlignX.FILL) }
+        row(WranglerBundle.message("newTaskDialog.label.name")) { cell(nameField).align(AlignX.FILL) }
         // Radios go in a plain panel: the DSL rejects bare radio cells outside buttonsGroup{}, and we manage the ButtonGroup ourselves.
-        row("Run in:") {
+        row(WranglerBundle.message("newTaskDialog.label.runIn")) {
             cell(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(inWorktree); add(Box.createHorizontalStrut(12)); add(inMain); add(Box.createHorizontalStrut(12)); add(inExisting) })
             cell(mainNote)
         }
-        if (!ctx.hasCommits) row("") { comment("This repository has no commits yet, so only Main checkout is available until the first commit.") }
+        if (!ctx.hasCommits) row("") { comment(WranglerBundle.message("newTaskDialog.noCommits.comment")) }
         row("") { cell(mainNewBranch) }
-        row("Branch:") { cell(branchField).align(AlignX.FILL) }
+        row(WranglerBundle.message("newTaskDialog.label.branch")) { cell(branchField).align(AlignX.FILL) }
         row("") { cell(branchNote); cell(useExisting) }
-        newWorktreeRow = row("Worktree:") { cell(worktreeField).align(AlignX.FILL) }
+        newWorktreeRow = row(WranglerBundle.message("newTaskDialog.label.worktree")) { cell(worktreeField).align(AlignX.FILL) }
         existingRows = listOf(
-            row("Worktree:") { cell(existingCombo).align(AlignX.FILL) },
+            row(WranglerBundle.message("newTaskDialog.label.worktree")) { cell(existingCombo).align(AlignX.FILL) },
             row("") { cell(runSetupForExisting) }.visible(ctx.hasSetupScript),
         )
-        collapsibleGroup("Options") {
-            row("Base branch:") { cell(baseField).align(AlignX.FILL) }
-            row("Agent:") { cell(agentCombo) }
-            row("Folder:") { cell(folderCombo) }
-            if (ctx.usedFallbackRoot) row { comment("The repository's parent directory is not writable, so worktrees go under ~/.wrangler/worktrees.") }
+        collapsibleGroup(WranglerBundle.message("newTaskDialog.options")) {
+            row(WranglerBundle.message("newTaskDialog.label.baseBranch")) { cell(baseField).align(AlignX.FILL) }
+            row(WranglerBundle.message("newTaskDialog.label.agent")) { cell(agentCombo) }
+            row(WranglerBundle.message("newTaskDialog.label.folder")) { cell(folderCombo) }
+            if (ctx.usedFallbackRoot) row { comment(WranglerBundle.message("newTaskDialog.fallbackRoot.comment")) }
         }
     }
 
@@ -250,13 +251,13 @@ class NewTaskDialog internal constructor(
         branchNote.text = when (check) {
             null, BranchCheck.Ok -> ""
             is BranchCheck.Invalid -> check.reason
-            is BranchCheck.ExistsLocally -> "Branch exists. Use it, or try ${suffixed()}."
-            is BranchCheck.ExistsOnRemote -> "Exists on remote as ${check.remoteRef}. Use it, or try ${suffixed()}."
+            is BranchCheck.ExistsLocally -> WranglerBundle.message("newTaskDialog.branch.existsLocally", suffixed())
+            is BranchCheck.ExistsOnRemote -> WranglerBundle.message("newTaskDialog.branch.existsOnRemote", check.remoteRef, suffixed())
             is BranchCheck.PrefixCollision ->
-                "git cannot create this: branch '${check.existing}' exists, and a name cannot be both a branch and a folder."
+                WranglerBundle.message("newTaskDialog.branch.prefixCollision", check.existing)
         }
         if (ctx.userName == null && ctx.template.contains("{user}") && branchNote.text.isEmpty())
-            branchNote.text = "No git user.name set, so {user} was left out. Set it with git config user.name."
+            branchNote.text = WranglerBundle.message("newTaskDialog.branch.noUserName")
     }
 
     private fun suffixed() = BranchCheck.suffixed(branchField.text.trim(), ctx.localBranches, ctx.remoteBranches)
@@ -280,34 +281,34 @@ class NewTaskDialog internal constructor(
     }
 
     private fun validateInputs(): ValidationInfo? {
-        if (nameField.text.isBlank()) return ValidationInfo("Enter a task name", taskField)
+        if (nameField.text.isBlank()) return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.enterName"), taskField)
         if (isExisting()) {
-            val wt = selectedExisting() ?: return ValidationInfo("Choose a worktree", existingCombo)
+            val wt = selectedExisting() ?: return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.chooseWorktree"), existingCombo)
             if (wt.prunable || !java.nio.file.Files.isDirectory(Path.of(wt.path)))
-                return ValidationInfo("That worktree's directory is missing", existingCombo)
+                return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.worktreeMissing"), existingCombo)
             return null
         }
         val check = branchCheck()
         if (isMain() && !mainNewBranch.isSelected && ctx.currentBranch == null)
-            return ValidationInfo("The main checkout has a detached HEAD", inMain)
+            return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.detachedHead"), inMain)
         if (!isMain() && !ctx.hasCommits)
-            return ValidationInfo("This repository has no commits yet. Make a first commit so worktrees have something to branch from.", inWorktree)
-        if (isMain() && ctx.mainHolder != null) return ValidationInfo("Main checkout is in use by '${ctx.mainHolder.name}'", inMain)
+            return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.noCommits"), inWorktree)
+        if (isMain() && ctx.mainHolder != null) return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.mainInUse", ctx.mainHolder.name), inMain)
         when (check) {
             is BranchCheck.Invalid -> return ValidationInfo(check.reason, branchField)
-            is BranchCheck.PrefixCollision -> return ValidationInfo("Branch '${check.existing}' blocks this name", branchField)
+            is BranchCheck.PrefixCollision -> return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.prefixCollision", check.existing), branchField)
             is BranchCheck.ExistsLocally, is BranchCheck.ExistsOnRemote ->
-                if (isMain()) return ValidationInfo("Branch already exists: choose another name", branchField)
-                else if (!useExisting.isSelected) return ValidationInfo("Branch already exists: tick 'Use existing branch' or rename it", branchField)
+                if (isMain()) return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.branchExistsMain"), branchField)
+                else if (!useExisting.isSelected) return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.branchExists"), branchField)
             else -> {}
         }
         if (!isMain()) {
             if (!io.github.mlehmoine.wrangler.git.WorktreeOps.isSafeRef(baseField.text.trim().ifEmpty { ctx.defaultBase }))
-                return ValidationInfo("Choose a base branch", baseField)
-            if (worktreeField.text.isBlank()) return ValidationInfo("Choose a worktree directory", worktreeField)
+                return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.chooseBase"), baseField)
+            if (worktreeField.text.isBlank()) return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.chooseWorktreeDir"), worktreeField)
             val dir = runCatching { Path.of(worktreeField.text.trim()) }.getOrNull()
-            if (dir == null || !dir.isAbsolute || dir.parent == null) return ValidationInfo("Enter the worktree directory's full path", worktreeField)
-            if (java.nio.file.Files.exists(dir)) return ValidationInfo("That directory already exists", worktreeField)
+            if (dir == null || !dir.isAbsolute || dir.parent == null) return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.fullPath"), worktreeField)
+            if (java.nio.file.Files.exists(dir)) return ValidationInfo(WranglerBundle.message("newTaskDialog.validation.dirExists"), worktreeField)
         }
         return null
     }
@@ -347,7 +348,7 @@ class NewTaskDialog internal constructor(
     companion object {
         fun show(project: Project, folderId: String?) {
             val service = TaskService.getInstance(project)
-            val ctx = runWithModalProgressBlocking(project, "Preparing new task") {
+            val ctx = runWithModalProgressBlocking(project, WranglerBundle.message("newTaskDialog.progress.preparing")) {
                 val repo = service.repoRoot() ?: return@runWithModalProgressBlocking null
                 val config = service.config(repo)
                 val (root, fallback) = WorktreePaths.chooseRoot(repo)
@@ -374,7 +375,7 @@ class NewTaskDialog internal constructor(
                 )
             }
             if (ctx == null) {
-                Messages.showErrorDialog(project, "Wrangler needs the project to be inside a git repository.", "New Task")
+                Messages.showErrorDialog(project, WranglerBundle.message("newTaskDialog.noRepo.message"), WranglerBundle.message("newTaskDialog.noRepo.title"))
                 return
             }
             val dialog = NewTaskDialog(project, ctx, folderId ?: service.settings().lastFolderId)
@@ -383,16 +384,16 @@ class NewTaskDialog internal constructor(
             val runSetupForExisting = dialog.runSetupForExisting.isSelected   // read on the EDT, before the dialog is gone
             service.scope.launch {
                 val task = try {
-                    withBackgroundProgress(project, "Creating task '${req.naming.name}'") { service.createTask(req) }
+                    withBackgroundProgress(project, WranglerBundle.message("newTaskDialog.progress.creating", req.naming.name)) { service.createTask(req) }
                 } catch (e: Exception) {
                     withContext(Dispatchers.EDT) {
-                        Messages.showErrorDialog(project, e.message ?: e.toString(), "Could not Create Task")
+                        Messages.showErrorDialog(project, e.message ?: e.toString(), WranglerBundle.message("newTaskDialog.createFailed.title"))
                     }
                     return@launch
                 }
                 if (ctx.usedFallbackRoot) {
                     NotificationGroupManager.getInstance().getNotificationGroup("Wrangler").createNotification(
-                        "Worktrees for this repository are stored under ${ctx.worktreeRoot} because its parent directory is not writable.",
+                        WranglerBundle.message("newTaskDialog.notification.fallbackRoot", ctx.worktreeRoot.toString()),
                         NotificationType.INFORMATION,
                     ).notify(project)
                 }
@@ -405,7 +406,7 @@ class NewTaskDialog internal constructor(
                 val sessions = SessionManager.getInstance(project)
                 if (setupOk) sessions.start(task.id)
                 else sessions.chat(task.id).accept(io.github.mlehmoine.wrangler.agents.AgentEvent.Note(
-                    "Setup failed, so the agent was not started. Use Retry Setup in the task's menu, or send a message to start the agent anyway."))
+                    WranglerBundle.message("newTaskDialog.note.setupFailed")))
             }
         }
     }

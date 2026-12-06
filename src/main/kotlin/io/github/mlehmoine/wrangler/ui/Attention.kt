@@ -10,6 +10,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.WindowManager
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.repo.RepoContext
 import io.github.mlehmoine.wrangler.settings.WranglerSettings
 import io.github.mlehmoine.wrangler.tasks.TaskRecord
@@ -64,7 +65,7 @@ class AttentionNotifier internal constructor(private val ctx: RepoContext) {
             NotificationGroupManager.getInstance().getNotificationGroup("Wrangler")
                 .createNotification(StringUtil.escapeXmlEntities(task.name), StringUtil.escapeXmlEntities(text),
                     if (status == TaskStatus.DONE_UNREAD) NotificationType.INFORMATION else NotificationType.WARNING)
-                .addAction(NotificationAction.createSimpleExpiring("Open chat") {
+                .addAction(NotificationAction.createSimpleExpiring(WranglerBundle.message("attention.action.openChat")) {
                     ctx.tasks.model.value.task(taskId)?.let { ChatFiles.getInstance(project).open(it) }
                 })
                 .notify(project)
@@ -93,12 +94,13 @@ class AttentionNotifier internal constructor(private val ctx: RepoContext) {
         fun message(task: TaskRecord, status: TaskStatus, model: WranglerModel): String {
             val agent = model.agents[task.id]
             return when (status) {
-                TaskStatus.NEEDS_YOU -> agent?.error?.let { "The agent failed: $it" }
-                    ?: agent?.activity?.removePrefix("Waiting for approval: ")?.let { "Needs approval: $it" }
-                    ?: "Needs attention"
-                TaskStatus.DONE_UNREAD -> agent?.lastReply?.let { "Finished: $it" } ?: "Finished its turn"
-                TaskStatus.STALLED -> "No activity for ${WranglerSettings.getInstance().state.stallMinutes} min" +
-                    (agent?.activity?.let { " (last: $it)" } ?: "")
+                TaskStatus.NEEDS_YOU -> agent?.error?.let { WranglerBundle.message("attention.agentFailed", it) }
+                    ?: agent?.activity?.removePrefix(TaskDetails.approvalPrefix())?.let { WranglerBundle.message("attention.needsApproval", it) }
+                    ?: WranglerBundle.message("attention.needsAttention")
+                TaskStatus.DONE_UNREAD -> agent?.lastReply?.let { WranglerBundle.message("attention.finishedReply", it) } ?: WranglerBundle.message("attention.finished")
+                TaskStatus.STALLED -> WranglerSettings.getInstance().state.stallMinutes.toString().let { minutes ->
+                    agent?.activity?.let { WranglerBundle.message("attention.stalledWithActivity", minutes, it) } ?: WranglerBundle.message("attention.stalled", minutes)
+                }
                 else -> status.label
             }
         }
@@ -116,10 +118,10 @@ object AttentionSummary {
     fun of(statuses: Collection<TaskStatus>): String? {
         fun n(s: TaskStatus) = statuses.count { it == s }
         val parts = listOfNotNull(
-            n(TaskStatus.NEEDS_YOU).takeIf { it > 0 }?.let { "$it need${if (it == 1) "s" else ""} attention" },
-            n(TaskStatus.STALLED).takeIf { it > 0 }?.let { "$it stalled" },
-            n(TaskStatus.DONE_UNREAD).takeIf { it > 0 }?.let { "$it done" },
-            (n(TaskStatus.WORKING) + n(TaskStatus.SETTING_UP)).takeIf { it > 0 }?.let { "$it working" },
+            n(TaskStatus.NEEDS_YOU).takeIf { it > 0 }?.let { WranglerBundle.message("attentionSummary.needAttention", it) },
+            n(TaskStatus.STALLED).takeIf { it > 0 }?.let { WranglerBundle.message("attentionSummary.stalled", it) },
+            n(TaskStatus.DONE_UNREAD).takeIf { it > 0 }?.let { WranglerBundle.message("attentionSummary.done", it) },
+            (n(TaskStatus.WORKING) + n(TaskStatus.SETTING_UP)).takeIf { it > 0 }?.let { WranglerBundle.message("attentionSummary.working", it) },
         )
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }

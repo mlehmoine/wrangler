@@ -1,6 +1,7 @@
 package io.github.mlehmoine.wrangler.agents
 
 import com.intellij.openapi.extensions.ExtensionPointName
+import io.github.mlehmoine.wrangler.WranglerBundle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import java.nio.file.Path
@@ -79,9 +80,9 @@ interface AgentSession {
     suspend fun answerPermission(requestId: String, optionId: String?)
     suspend fun setMode(modeId: String)
     /** Switches the model for the rest of the session. */
-    suspend fun setModel(modelId: String) { throw UnsupportedOperationException("This agent cannot switch models") }
+    suspend fun setModel(modelId: String) { throw UnsupportedOperationException(WranglerBundle.message("agentAdapter.error.noModels")) }
     /** Sets the effort (thinking) level for the rest of the session. */
-    suspend fun setEffort(effortId: String) { throw UnsupportedOperationException("This agent has no effort setting") }
+    suspend fun setEffort(effortId: String) { throw UnsupportedOperationException(WranglerBundle.message("agentAdapter.error.noEffort")) }
     suspend fun interrupt()
     suspend fun stop()
 }

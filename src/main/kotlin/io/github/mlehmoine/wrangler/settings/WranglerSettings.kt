@@ -13,6 +13,7 @@ import com.intellij.ui.dsl.builder.selected
 import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.SessionMode
 import io.github.mlehmoine.wrangler.agents.SessionModes
 
@@ -140,10 +141,13 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
     override fun getState(): State = state
     override fun loadState(loaded: State) { state = loaded }
 
-    enum class ChromeChoice(val label: String) {
-        FOLLOW_CLAUDE_CODE("Same as Claude Code's 'Enabled by default'"),
-        ON("Always on"),
-        OFF("Off"),
+    enum class ChromeChoice(private val labelKey: String) {
+        FOLLOW_CLAUDE_CODE("wranglerSettings.chrome.followClaudeCode"),
+        ON("wranglerSettings.chrome.on"),
+        OFF("wranglerSettings.chrome.off"),
+        ;
+
+        val label: String get() = WranglerBundle.message(labelKey)
     }
 
     /** Null when the agent's own default should be used. */
@@ -157,50 +161,46 @@ class WranglerSettings : PersistentStateComponent<WranglerSettings.State> {
 class WranglerConfigurable : BoundConfigurable("Wrangler") {
     override fun createPanel(): DialogPanel {
         val settings = WranglerSettings.getInstance()
-        val agentDefault = SessionMode("", "Agent's default")
+        val agentDefault = SessionMode("", WranglerBundle.message("wranglerSettings.mode.agentDefault"))
         val choices = listOf(agentDefault) + SessionModes.CLAUDE
         return panel {
-            group("Notifications") {
+            group(WranglerBundle.message("wranglerSettings.group.notifications")) {
                 lateinit var notify: com.intellij.ui.dsl.builder.Cell<javax.swing.JCheckBox>
                 row {
-                    notify = checkBox("Notify me when a task needs me, finishes, or stalls")
+                    notify = checkBox(WranglerBundle.message("wranglerSettings.notify"))
                         .bindSelected({ settings.state.notify }, { settings.state.notify = it })
-                        .comment("Not for the chat in view.")
+                        .comment(WranglerBundle.message("wranglerSettings.notify.comment"))
                 }
                 row {
-                    checkBox("Also as system notifications while the IDE is in the background")
+                    checkBox(WranglerBundle.message("wranglerSettings.systemNotify"))
                         .bindSelected({ settings.state.systemNotify }, { settings.state.systemNotify = it })
                         .enabledIf(notify.selected)
                 }
             }
-            group("Chat") {
-                row("Default mode:") {
+            group(WranglerBundle.message("wranglerSettings.group.chat")) {
+                row(WranglerBundle.message("wranglerSettings.defaultMode")) {
                     comboBox(choices, textListCellRenderer { it?.name ?: "" })
                         .bindItem(
                             { choices.firstOrNull { it.id == settings.state.defaultModeId } ?: agentDefault },
                             { settings.state.defaultModeId = it?.id.orEmpty() },
                         )
-                        .comment("The permission mode new chats start in, for agents that offer it. Each chat can pick its own " +
-                            "mode in its header; that choice is kept for the chat and wins over this default.")
+                        .comment(WranglerBundle.message("wranglerSettings.defaultMode.comment"))
                 }
-                row("Claude in Chrome:") {
+                row(WranglerBundle.message("wranglerSettings.chrome")) {
                     comboBox(WranglerSettings.ChromeChoice.entries, textListCellRenderer { it?.label ?: "" })
                         .bindItem({ settings.state.chrome }, { settings.state.chrome = it ?: WranglerSettings.ChromeChoice.FOLLOW_CLAUDE_CODE })
-                        .comment("Lets agents drive the Chrome browser, as <code>claude --chrome</code> does in a terminal. " +
-                            "Needs the Claude in Chrome extension. Applies to agents started after the change.")
+                        .comment(WranglerBundle.message("wranglerSettings.chrome.comment"))
                 }
-                row("Stalled after:") {
+                row(WranglerBundle.message("wranglerSettings.stallMinutes")) {
                     intTextField(0..1440)
                         .bindIntText({ settings.state.stallMinutes }, { settings.state.stallMinutes = it })
                         .gap(com.intellij.ui.dsl.builder.RightGap.SMALL)
-                    label("minutes without activity")
-                }.rowComment("A working agent that sends nothing for this long shows as Stalled. A long build or test run " +
-                    "can be quiet too. 0 turns this off.")
+                    label(WranglerBundle.message("wranglerSettings.stallMinutes.unit"))
+                }.rowComment(WranglerBundle.message("wranglerSettings.stallMinutes.comment"))
                 row {
-                    checkBox("Give agents the repository's MCP servers (.mcp.json)")
+                    checkBox(WranglerBundle.message("wranglerSettings.passMcpServers"))
                         .bindSelected({ settings.state.passMcpServers }, { settings.state.passMcpServers = it })
-                        .comment("For agents that do not read <code>.mcp.json</code> themselves (Claude Code does). Only in " +
-                            "trusted projects, and Wrangler asks first whenever the file changes.")
+                        .comment(WranglerBundle.message("wranglerSettings.passMcpServers.comment"))
                 }
             }
         }

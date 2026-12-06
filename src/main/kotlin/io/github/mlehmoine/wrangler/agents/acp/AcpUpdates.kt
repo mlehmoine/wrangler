@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.agents.acp
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.agents.JsonFields.str
 
 import io.github.mlehmoine.wrangler.agents.JsonFields.stringList
@@ -107,7 +108,7 @@ object AcpUpdates {
         return AgentEvent.PermissionRequested(
             requestId = requestId,
             toolCallId = tool.str("toolCallId"),
-            title = tool.str("title") ?: "Permission requested",
+            title = tool.str("title") ?: WranglerBundle.message("acpUpdates.permission.title"),
             kind = tool.str("kind"),
             options = (params["options"] as? JsonArray).orEmpty().mapNotNull { o ->
                 (o as? JsonObject)?.let { PermissionOption(it.str("optionId") ?: return@mapNotNull null, it.str("name").orEmpty(), it.str("kind").orEmpty()) }
@@ -128,7 +129,7 @@ object AcpUpdates {
             val active = accounts.firstOrNull { (it["active"] as? JsonPrimitive)?.content == "true" } ?: accounts.firstOrNull()
             val kind = ((active?.get("_meta") as? JsonObject)?.get("claudeCode") as? JsonObject)?.str("kind") ?: "unknown"
             when {
-                !authenticated -> AgentEvent.Account("Not logged in", kind, subscription = false, authenticated = false)
+                !authenticated -> AgentEvent.Account(WranglerBundle.message("acpUpdates.account.notLoggedIn"), kind, subscription = false, authenticated = false)
                 active == null -> null
                 else -> AgentEvent.Account(active.str("label") ?: kind, kind, subscription = kind == "account")
             }

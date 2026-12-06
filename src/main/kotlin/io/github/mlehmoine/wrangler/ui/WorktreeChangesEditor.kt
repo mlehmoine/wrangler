@@ -1,5 +1,6 @@
 package io.github.mlehmoine.wrangler.ui
 
+import io.github.mlehmoine.wrangler.WranglerBundle
 import io.github.mlehmoine.wrangler.util.childScope
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.EDT
@@ -68,7 +69,7 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
     private val preview = TreeHandlerDiffRequestProcessor("Wrangler.WorktreeChanges", browser.viewer, DefaultChangesTreeDiffPreviewHandler)
     private val scope = WranglerProject.getInstance(project).scope.childScope()
     private val status = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
-    private val refresh = JButton("Refresh", AllIcons.Actions.Refresh)
+    private val refresh = JButton(WranglerBundle.message("worktreeChangesEditor.refresh"), AllIcons.Actions.Refresh)
 
     private val root = JPanel(BorderLayout()).apply {
         val header = JPanel(FlowLayout(FlowLayout.LEFT, 8, 4)).apply { add(refresh); add(status) }
@@ -91,7 +92,7 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
         Disposer.register(this, preview)
         // Keeps the diff in step with the tree's selection, as in the commit and log views.
         TreeHandlerChangesTreeTracker(browser.viewer, preview, DefaultChangesTreeDiffPreviewHandler, true).track()
-        browser.viewer.emptyText.text = "Loading…"
+        browser.viewer.emptyText.text = WranglerBundle.message("worktreeChangesEditor.loading")
         refresh.addActionListener { reload() }
         reload()
     }
@@ -99,10 +100,10 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
     /** Re-reads the changes from git; called on open, on Refresh, and when the tab is reopened. */
     fun reload() {
         val task = TaskService.getInstance(project).model.value.task(file.taskId) ?: run {
-            status.text = "The task was removed."; browser.setChangesToDisplay(emptyList()); return
+            status.text = WranglerBundle.message("worktreeChangesEditor.taskRemoved"); browser.setChangesToDisplay(emptyList()); return
         }
         refresh.isEnabled = false
-        status.text = "Reading changes…"
+        status.text = WranglerBundle.message("worktreeChangesEditor.reading")
         loading?.cancel()   // the newest reload wins
         loading = scope.launch(Dispatchers.IO) {
             val result = runCatching { TaskService.getInstance(project).ops.changes(Path.of(task.worktreePath), file.against) }
@@ -111,20 +112,20 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
             withContext(Dispatchers.EDT) {
                 refresh.isEnabled = true
                 val changes = result.getOrElse {
-                    status.text = "Could not read the changes: ${it.message}"
-                    browser.viewer.emptyText.text = "Could not read the changes"
+                    status.text = WranglerBundle.message("worktreeChangesEditor.readFailed.status", it.message.orEmpty())
+                    browser.viewer.emptyText.text = WranglerBundle.message("worktreeChangesEditor.readFailed.empty")
                     browser.setChangesToDisplay(emptyList())
                     return@withContext
                 }
                 val what = when (val a = file.against) {
-                    is CompareWith.Base -> "since the branch left ${changes.baseRef ?: a.base}"
-                    CompareWith.Head -> "uncommitted"
+                    is CompareWith.Base -> WranglerBundle.message("worktreeChangesEditor.what.sinceBase", changes.baseRef ?: a.base)
+                    CompareWith.Head -> WranglerBundle.message("worktreeChangesEditor.what.uncommitted")
                 }
                 val n = changes.files.size
-                status.text = "$n ${if (n == 1) "file" else "files"} changed $what · ${task.worktreePath}"
-                browser.viewer.emptyText.text = "No changes $what"
+                status.text = WranglerBundle.message("worktreeChangesEditor.status", n, what) + " · ${task.worktreePath}"
+                browser.viewer.emptyText.text = WranglerBundle.message("worktreeChangesEditor.noChanges", what)
                 shownChanges = shown.getOrElse {
-                    status.text = "Could not show the changes: ${it.message}"
+                    status.text = WranglerBundle.message("worktreeChangesEditor.showFailed", it.message.orEmpty())
                     return@withContext
                 }
                 browser.setChangesToDisplay(shownChanges)
@@ -136,7 +137,7 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
 
     override fun getComponent(): JComponent = root
     override fun getPreferredFocusedComponent(): JComponent = browser.viewer
-    override fun getName() = "Changes"
+    override fun getName() = WranglerBundle.message("worktreeChangesEditor.name")
     override fun getFile(): VirtualFile = file
     override fun setState(state: FileEditorState) {}
     override fun isModified() = false
@@ -158,8 +159,8 @@ class WorktreeChangesEditor(private val project: Project, private val file: Work
                 return
             }
             val title = when (against) {
-                is CompareWith.Base -> "Changes since ${against.base}: $taskName"
-                CompareWith.Head -> "Uncommitted: $taskName"
+                is CompareWith.Base -> WranglerBundle.message("worktreeChangesEditor.title.sinceBase", against.base, taskName)
+                CompareWith.Head -> WranglerBundle.message("worktreeChangesEditor.title.uncommitted", taskName)
             }
             manager.openFile(WorktreeChangesFile(taskId, against, title), true)
         }

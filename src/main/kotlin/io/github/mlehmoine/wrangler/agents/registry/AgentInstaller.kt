@@ -2,6 +2,7 @@ package io.github.mlehmoine.wrangler.agents.registry
 
 import com.intellij.util.io.Decompressor
 import com.intellij.util.io.HttpRequests
+import io.github.mlehmoine.wrangler.WranglerBundle
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
@@ -23,10 +24,10 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
     private fun install(agent: RegistryAgent, binary: RegistryAgent.Binary, progress: (String) -> Unit): Path {
         val dir = root.resolve(safe(agent.id)).resolve(safe(agent.version))
         val exe = dir.resolve(binary.cmd).normalize()
-        require(exe.startsWith(dir)) { "${agent.name}'s command points outside its install directory: ${binary.cmd}" }
+        require(exe.startsWith(dir)) { WranglerBundle.message("agentInstaller.error.commandOutside", agent.name, binary.cmd) }
         if (Files.isRegularFile(dir.resolve(DONE)) && Files.exists(exe)) return exe
 
-        progress("Downloading ${agent.name} ${agent.version}…")
+        progress(WranglerBundle.message("agentInstaller.progress.downloading", agent.name, agent.version))
         Files.createDirectories(root)
         val staging = Files.createTempDirectory(root, "install-")
         try {
@@ -35,15 +36,15 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
             binary.sha256?.let { expected ->
                 val actual = io.github.mlehmoine.wrangler.util.Hashes.sha256(archive)
                 if (!actual.equals(expected, ignoreCase = true))
-                    error("${agent.name} ${agent.version}: the download's checksum does not match the registry's (expected $expected, got $actual)")
+                    error(WranglerBundle.message("agentInstaller.error.checksum", agent.name, agent.version, expected, actual))
             }
             val unpacked = Files.createDirectories(staging.resolve("unpacked"))
             unpack(archive, unpacked, binary.cmd)
             val staged = unpacked.resolve(binary.cmd).normalize()
-            if (!Files.isRegularFile(staged)) error("${agent.name} ${agent.version}: ${binary.cmd} is not in the download")
+            if (!Files.isRegularFile(staged)) error(WranglerBundle.message("agentInstaller.error.notInDownload", agent.name, agent.version, binary.cmd))
             // A symlink in the archive could point the command anywhere on disk.
             if (!staged.toRealPath().startsWith(unpacked.toRealPath()))
-                error("${agent.name} ${agent.version}: ${binary.cmd} links outside its install directory")
+                error(WranglerBundle.message("agentInstaller.error.linksOutside", agent.name, agent.version, binary.cmd))
             staged.toFile().setExecutable(true)
             Files.writeString(unpacked.resolve(DONE), binary.archive)
             deleteTree(dir)
@@ -83,8 +84,8 @@ class AgentInstaller(private val root: Path, private val download: (url: String,
     private fun tar(archive: Path, into: Path) {
         val p = ProcessBuilder("tar", "-xf", archive.toString(), "-C", into.toString()).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(5, TimeUnit.MINUTES)) { p.destroyForcibly(); error("Unpacking ${archive.fileName} timed out") }
-        if (p.exitValue() != 0) error("Could not unpack ${archive.fileName}: ${out.trim()}")
+        if (!p.waitFor(5, TimeUnit.MINUTES)) { p.destroyForcibly(); error(WranglerBundle.message("agentInstaller.error.unpackTimeout", archive.fileName.toString())) }
+        if (p.exitValue() != 0) error(WranglerBundle.message("agentInstaller.error.unpackFailed", archive.fileName.toString(), out.trim()))
     }
 
     /** Keeps [keep] and the newest other version, which a chat started before the update may still be running. */
