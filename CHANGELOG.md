@@ -5,6 +5,7 @@
 ### Fixed
 
 - A task now shows **Stalled** while its agent runs a long, quiet command. Claude Code's empty progress updates, sent every 30 seconds, no longer count as activity.
+- Two chats split side by side can be resized: the divider between them moves, and a narrow chat's header controls wrap onto more rows (#11).
 
 ## [0.1.0]
 
