@@ -184,3 +184,49 @@ class ClaudeInChromeSettingTest {
         assertEquals(mapOf("CLAUDE_CODE_ENABLE_CFC" to "0"), io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter.chromeEnv(false))
     }
 }
+
+class IgnoredAllowlistTest {
+    private val adapter = io.github.mlehmoine.wrangler.agents.claude.ClaudeCodeAdapter
+    private val root = java.nio.file.Files.createTempDirectory("wrangler-allowlist").toRealPath()
+    private val main = java.nio.file.Files.createDirectories(root.resolve("repo"))
+    private val worktree = java.nio.file.Files.createDirectories(root.resolve("repo.wrangler/task"))
+    private val config = root.resolve(".claude.json")
+
+    private fun settings(dir: java.nio.file.Path, json: String) {
+        java.nio.file.Files.createDirectories(dir.resolve(".claude"))
+        java.nio.file.Files.writeString(dir.resolve(".claude/settings.json"), json)
+    }
+    private fun trust(dir: java.nio.file.Path, accepted: Boolean = true) {
+        val key = kotlinx.serialization.json.JsonPrimitive(dir.toString()).toString()
+        java.nio.file.Files.writeString(config, """{"projects": {$key: {"hasTrustDialogAccepted": $accepted}}}""")
+    }
+    private fun ignored() = adapter.ignoredAllowRules(config, worktree, main)
+
+    @Test fun countsRulesWhileTheMainCheckoutIsUntrusted() {
+        settings(worktree, """{"permissions": {"allow": ["Bash(./gradlew:*)", "Bash(git status)"]}}""")
+        assertEquals(2, ignored(), "no config file at all")
+        trust(main, accepted = false)
+        assertEquals(2, ignored())
+        trust(worktree.resolve("elsewhere"))
+        assertEquals(2, ignored(), "a folder below doesn't count")
+    }
+
+    @Test fun trustOfTheMainCheckoutOrAFolderAboveIt() {
+        settings(worktree, """{"permissions": {"allow": ["Bash(./gradlew:*)"]}}""")
+        trust(main)
+        assertEquals(0, ignored())
+        trust(root)
+        assertEquals(0, ignored())
+        trust(worktree)
+        assertEquals(0, ignored())
+    }
+
+    @Test fun quietWithoutRulesOrAReadableConfig() {
+        assertEquals(0, ignored(), "no settings")
+        settings(worktree, """{"permissions": {"deny": ["Bash(rm:*)"]}}""")
+        assertEquals(0, ignored(), "no allow rules")
+        settings(worktree, """{"permissions": {"allow": ["Bash(ls)"]}}""")
+        java.nio.file.Files.writeString(config, "not json")
+        assertEquals(0, ignored(), "can't tell")
+    }
+}

@@ -103,6 +103,8 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val stops = java.util.concurrent.atomic.AtomicInteger()
         /** The user chose not to start an agent alongside the one in the task's terminal. */
         @Volatile var declinedForTerminal = false
+        /** The chat said Claude Code is ignoring the project's allowlist (see [noteIgnoredAllowlist]); once is enough. */
+        @Volatile var allowlistNoted = false
         /** Held for a whole prompt turn (see [send]). */
         val turn = Mutex()
         /** The agent of the chat's last session; logs from before the rename call Claude Code "acp". */
@@ -625,10 +627,27 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         if (takeOver != null && takeOver in task.sessionIds) chat.forgetSession(takeOver)
         chat.session = session
         chat.collector = scope.launch { session.events.collect { chat.accept(it) } }
+        if (adapter.id == ClaudeCodeAdapter.ID) noteIgnoredAllowlist(task, chat)
         applyPreferredMode(taskId, chat, session)
         applyPreferredModel(taskId, chat, session)
         applyPreferredEffort(taskId, chat, session)
         return session
+    }
+
+    /**
+     * Claude Code ignores the project's `permissions.allow` until the user trusts the folder, and says so only on its
+     * stderr: say it in the chat, or its permission requests for allowed commands go unexplained.
+     */
+    private suspend fun noteIgnoredAllowlist(task: TaskRecord, chat: TaskChat) {
+        if (chat.allowlistNoted) return
+        val checkout = Path.of(task.worktreePath)
+        val mainRoot = ctx.mainRoot ?: checkout
+        val ignored = withContext(Dispatchers.IO) {
+            ClaudeCodeAdapter.ignoredAllowRules(ClaudeCodeAdapter.globalConfig(ClaudeCodeAdapter.shellEnv()), checkout, mainRoot)
+        }
+        if (ignored == 0) return
+        chat.allowlistNoted = true
+        chat.accept(AgentEvent.Note(WranglerBundle.message("sessionManager.note.allowlistUntrusted", ignored, mainRoot.toString())))
     }
 
     /** Contents of `.mcp.json` files the user chose not to pass on in this IDE session: asked again after a restart. */
