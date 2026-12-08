@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A task now shows **Stalled** while its agent runs a long, quiet command. Claude Code's empty progress updates, sent every 30 seconds, no longer count as activity.
+
 ## [0.1.0]
 
 First release.
