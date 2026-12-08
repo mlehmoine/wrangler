@@ -129,7 +129,9 @@ class AttentionAndObservedTest {
     }
 
     private fun hook(inbox: java.nio.file.Path, input: String, env: Map<String, String> = emptyMap()): Process {
-        val p = ProcessBuilder("sh", "-c", ClaudeHooks.command(inbox)).also { it.environment().putAll(env) }.start()
+        // Not inherited: tests run from a Wrangler chat (an agent running the build) would otherwise report nothing.
+        val p = ProcessBuilder("sh", "-c", ClaudeHooks.command(inbox))
+            .also { it.environment().remove(ClaudeHooks.CHAT_ENV); it.environment().putAll(env) }.start()
         p.outputStream.use { it.write(input.toByteArray()) }
         return p
     }
