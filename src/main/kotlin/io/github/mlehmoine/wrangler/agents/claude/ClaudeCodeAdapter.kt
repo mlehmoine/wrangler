@@ -57,6 +57,44 @@ class ClaudeCodeAdapter : CommandAgent() {
                 ?.content == "true"
         }.getOrDefault(false)
 
+        /**
+         * How many `permissions.allow` rules of the project's `.claude/settings.json` (in [checkout]) Claude Code is
+         * ignoring because the folder isn't trusted: until its trust dialog is accepted, it applies none of them and
+         * asks for each command instead, explaining only on its stderr. Trust is recorded in its [config] as
+         * `projects["<dir>"].hasTrustDialogAccepted`, for the repository's main checkout ([mainRoot]; worktrees share it)
+         * or a folder above it. 0 when there are no rules, the folder is trusted, or the config can't be read.
+         * Wrangler never trusts a folder itself: that's for the user to decide.
+         */
+        fun ignoredAllowRules(config: Path, checkout: Path, mainRoot: Path): Int {
+            val rules = projectAllowRules(checkout)
+            if (rules == 0) return 0
+            val projects = if (!Files.exists(config)) kotlinx.serialization.json.JsonObject(emptyMap())
+            else runCatching {
+                val json = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(config)) as kotlinx.serialization.json.JsonObject
+                json["projects"] as? kotlinx.serialization.json.JsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap())
+            }.getOrNull() ?: return 0
+            val trustedDirs = projects.filterValues {
+                ((it as? kotlinx.serialization.json.JsonObject)?.get("hasTrustDialogAccepted") as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+            }.keys.mapNotNull { key -> runCatching { variants(Path.of(key)) }.getOrNull() }.flatten().toSet()
+            val trusted = listOf(mainRoot, checkout).any { dir ->
+                variants(dir).any { v -> generateSequence(v) { it.parent }.any { it in trustedDirs } }
+            }
+            return if (trusted) 0 else rules
+        }
+
+        /** A path as written and with symlinks resolved (e.g. macOS's /tmp → /private/tmp), so either spelling matches. */
+        private fun variants(dir: Path): Set<Path> {
+            val abs = dir.toAbsolutePath().normalize()
+            return setOfNotNull(abs, runCatching { abs.toRealPath() }.getOrNull())
+        }
+
+        /** Entries of `permissions.allow` in [checkout]'s `.claude/settings.json`; 0 when it has none or can't be read. */
+        fun projectAllowRules(checkout: Path): Int = runCatching {
+            val json = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(checkout.resolve(".claude").resolve("settings.json")))
+            val permissions = (json as kotlinx.serialization.json.JsonObject)["permissions"] as? kotlinx.serialization.json.JsonObject
+            (permissions?.get("allow") as? kotlinx.serialization.json.JsonArray)?.size ?: 0
+        }.getOrDefault(0)
+
         /** The login-shell environment, so nvm/asdf/homebrew PATH entries work in a Dock-launched IDE. */
         fun shellEnv(): Map<String, String> = EnvironmentUtil.getEnvironmentMap()
 

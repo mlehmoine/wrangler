@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code chats say when Claude Code is ignoring the project's permission allowlist (`permissions.allow` in `.claude/settings.json`) because the folder hasn't been trusted yet, and how to trust it. Until then, it asks before running commands the project allows.
+
 ### Fixed
 
 - A task now shows **Stalled** while its agent runs a long, quiet command. Claude Code's empty progress updates, sent every 30 seconds, no longer count as activity.
