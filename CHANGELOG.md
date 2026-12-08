@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Two chats split side by side can be resized: the divider between them moves, and a narrow chat's header controls wrap onto more rows (#11).
+
 ## [0.1.0]
 
 First release.
