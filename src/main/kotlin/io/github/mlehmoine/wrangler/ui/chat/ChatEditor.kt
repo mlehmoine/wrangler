@@ -43,7 +43,6 @@ import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import org.jetbrains.jewel.bridge.JewelComposePanel
 import java.awt.BorderLayout
-import java.awt.FlowLayout
 import java.awt.event.KeyEvent
 import java.beans.PropertyChangeListener
 import java.nio.file.Path
@@ -122,10 +121,17 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
 
 
     init {
-        val header = JPanel(BorderLayout()).apply {
-            border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(JBUI.CurrentTheme.ToolWindow.headerBorderBackground()), JBUI.Borders.empty(6, 10))
+        val header = JPanel(BorderLayout())
+        header.border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(JBUI.CurrentTheme.ToolWindow.headerBorderBackground()), JBUI.Borders.empty(6, 10))
+        // The controls wrap onto more rows when the chat is narrow (e.g. two chats split side by side), leaving
+        // the title some room; one fixed row would make the chat's minimum width the whole row (#11).
+        val controls = WrappingRow(hgap = 6) {
+            val insets = header.insets
+            root.width - insets.left - insets.right - JBUI.scale(MIN_TITLE_WIDTH)
+        }
+        header.apply {
             add(JPanel(BorderLayout()).apply { isOpaque = false; add(title, BorderLayout.NORTH); add(subtitle, BorderLayout.SOUTH) }, BorderLayout.CENTER)
-            add(JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
+            add(controls.apply {
                 isOpaque = false
                 add(accountLabel); add(statusLabel); add(agentCombo); add(modelCombo); add(effortCombo); add(modeCombo)
                 add(button(WranglerBundle.message("chatEditor.button.openInIde"), AllIcons.Actions.MoveToWindow) { task()?.let { WranglerActions.openInIde(project, it) } })
@@ -155,6 +161,11 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
         prompt.preferredSize = JBUI.size(400, 80)
 
         root.add(header, BorderLayout.NORTH)
+        // Without this, the chat's minimum width is its widest row, and the editor splitter can't shrink it.
+        root.minimumSize = JBUI.size(MIN_WIDTH, 0)
+        root.addComponentListener(object : java.awt.event.ComponentAdapter() {
+            override fun componentResized(e: java.awt.event.ComponentEvent) = controls.revalidate()
+        })
         root.add(transcript, BorderLayout.CENTER)
         root.add(promptPanel, BorderLayout.SOUTH)
 
@@ -379,5 +390,12 @@ class ChatEditor(private val project: Project, private val file: ChatVirtualFile
     override fun dispose() {
         java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().removePropertyChangeListener("focusOwner", focusWatcher)
         scope.cancel()
+    }
+
+    private companion object {
+        /** The narrowest the chat lets the editor splitter make it. */
+        const val MIN_WIDTH = 200
+        /** Room kept for the title before the header controls wrap. */
+        const val MIN_TITLE_WIDTH = 120
     }
 }

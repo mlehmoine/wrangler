@@ -113,7 +113,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         val liveSession: AgentSession? get() = session?.takeIf { collector?.isActive == true }
         private val pendingLog = ArrayList<AgentEvent>()
         private var lastTurnEndedAt: Long? = null
-        /** When the live session last sent anything (see [checkStalls]). */
+        /** When the live session last made progress: any event but a tool update that changes nothing (see [checkStalls]). */
         @Volatile var lastEventAt: Long = 0
         @Volatile var stalled = false
 
@@ -153,7 +153,11 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
         fun accept(e: AgentEvent) {
             // A chat session of its own (or one taken over from the terminal, which replays it): the terminal's view is done.
             if (e is AgentEvent.SessionStarted && terminalSession != null) { terminalReducer = null; terminalSession = null; reducer.setTerminal(null) }
+            val before = _state.value
             val s = reducer.apply(e)
+            // Claude Code sends an empty update for a running command every 30 seconds: that's not progress, and
+            // counting it would keep a hung command from ever looking stalled.
+            val progress = e !is AgentEvent.ToolCallUpdated || s != before
             // Remember what the agent offers before the chat shows it: whoever sees the new state finds it in settings.
             val settings = io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance()
             val agent = s.agentId
@@ -163,9 +167,11 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 e is AgentEvent.EffortChanged && !e.available.isNullOrEmpty() -> settings.rememberEfforts(agent, e.available)
             }
             _state.value = s
-            lastEventAt = System.currentTimeMillis()
             val wasStalled = stalled
-            stalled = false
+            if (progress) {
+                lastEventAt = System.currentTimeMillis()
+                stalled = false
+            }
             if (e is AgentEvent.ModeChanged && e.available != null) modesReportedBy.value = session?.sessionId
             if (e is AgentEvent.ModelChanged && !e.available.isNullOrEmpty()) modelsReportedBy.value = session?.sessionId
             if (e is AgentEvent.EffortChanged && e.available != null) {
@@ -190,7 +196,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
                 is AgentEvent.ToolCallUpdated -> if (e.status?.finished == true) refreshFiles(taskId, s, e.id)
                 else -> {}
             }
-            if (wasStalled || (e !is AgentEvent.AssistantDelta && e !is AgentEvent.ThoughtDelta && e !is AgentEvent.Usage)) publishStatus(s)
+            if (wasStalled != stalled || (progress && e !is AgentEvent.AssistantDelta && e !is AgentEvent.ThoughtDelta && e !is AgentEvent.Usage)) publishStatus(s)
         }
 
         /**
@@ -245,7 +251,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
 
     /**
      * Flags chats that are working but have sent nothing for the stall setting's minutes (DESIGN §5.1), and clears
-     * the flag when the setting changes; any event from the agent clears it too ([TaskChat.accept]).
+     * the flag when the setting changes; any progress from the agent clears it too ([TaskChat.accept]).
      */
     internal fun checkStalls(now: Long, minutes: Int = io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance().state.stallMinutes) {
         for (chat in chats.values) {
