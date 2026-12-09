@@ -10,6 +10,7 @@
 
 - A task now shows **Stalled** while its agent runs a long, quiet command. Claude Code's empty progress updates, sent every 30 seconds, no longer count as activity.
 - Two chats split side by side can be resized: the divider between them moves, and a narrow chat's header controls wrap onto more rows (#11).
+- **Clean Up Merged Tasks…** now includes merged tasks whose agent is idle, and stops the agent as part of removing the task. Only a working agent (or one waiting for permission) still holds a task back. When nothing qualifies, it says why each merged task was left out (#16).
 
 ## [0.1.0]
 
