@@ -133,3 +133,27 @@ tasks.named('runIde') {
     // Dev-only smoke check: ./gradlew runIde -Dwrangler.debug.openFirstChat=true
     systemProperty 'wrangler.debug.openFirstChat', System.getProperty('wrangler.debug.openFirstChat', 'false')
 }
+
+// A sandbox IDE that a script can drive, for recording the Marketplace demo (see demo-robot/README.md).
+// The robot server listens on 8580: its default, 8082, is one of the demo tasks' app ports (8081–8090).
+// Its config (theme, settings, open project) persists in .intellijPlatform/sandbox, separate from runIde's.
+intellijPlatformTesting {
+    runIde {
+        register('runIdeForUiTests') {
+            task {
+                maxHeapSize = '2g'
+                jvmArgumentProviders.add({ [
+                    '-Drobot-server.port=8580',
+                    '-Dide.mac.message.dialogs.as.sheets=false',
+                    '-Djb.privacy.policy.text=<!--999.999-->',
+                    '-Djb.consents.confirmation.enabled=false',
+                    '-Dide.show.tips.on.startup.default.value=false',
+                ] } as CommandLineArgumentProvider)
+            }
+            plugins {
+                // Groovy can't use the Kotlin default version, so it's pinned: the latest at packages.jetbrains.team.
+                robotServerPlugin('0.11.23')
+            }
+        }
+    }
+}

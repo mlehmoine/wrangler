@@ -1,0 +1,124 @@
+package demo
+
+import com.intellij.remoterobot.RemoteRobot
+import java.net.Socket
+import java.nio.file.Path
+import kotlin.io.path.exists
+import kotlin.system.exitProcess
+import kotlin.time.Duration.Companion.seconds
+
+private const val USAGE = """
+usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
+
+  setup             open the demo project, show Wrangler, full screen, Stalled after = 1 minute
+  check             is everything ready for a take?
+  take [from] [to]  run the take (all scenes, or scenes from..to); waits for Enter first
+  scene <n>         run one scene
+  scenes            list the scenes
+  status            each task's status
+  transcript <task> a task's chat transcript (task: issue number or name)
+  files <path>...   show the demo repository's files side by side (tests the layout)
+  remove <task>...  remove tasks, answering the dialogs (discards uncommitted work, deletes branches)
+  probe             test every chat operation on a throwaway task (costs one tiny agent turn)
+  texts             every visible text in the IDE
+  shot <file.png>   the sandbox IDE's window as drawn, at half size
+
+The demo repository defaults to ~/projects/wrangler-demo; set DEMO_REPO to change it.
+"""
+
+fun main(args: Array<String>) {
+    val robot = RemoteRobot(System.getenv("ROBOT_URL") ?: "http://127.0.0.1:8580")
+    val demo = Path.of(System.getenv("DEMO_REPO") ?: (System.getProperty("user.home") + "/projects/wrangler-demo"))
+    val w = Wrangler(robot)
+    val take = Take(w, demo)
+    val command = args.firstOrNull()
+
+    if (command != null && command != "help" && !reachable()) {
+        System.err.println("The sandbox IDE isn't running: start it with ./gradlew runIdeForUiTests")
+        exitProcess(1)
+    }
+    try {
+        when (command) {
+            "setup" -> {
+                w.openProject(demo)
+                w.waitUntil("the project to open", 2.seconds * 60) { w.projectOpen() }
+                Thread.sleep(3000)
+                w.showToolWindow("Wrangler")
+                w.stallMinutes = 1
+                w.fullScreen()
+                println("Done. Now, once, by hand in the sandbox IDE: theme, editor font, and close tool windows you won't show.")
+            }
+            "check" -> exitProcess(if (check(w, demo)) 0 else 1)
+            "take" -> {
+                if (!check(w, demo)) exitProcess(1)
+                println("\nStart recording, then press Enter here.")
+                readlnOrNull()
+                startClock()
+                take.run(args.getOrNull(1)?.toInt() ?: 1, args.getOrNull(2)?.toInt() ?: take.scenes.keys.max())
+            }
+            "scene" -> {
+                startClock()
+                take.run(args[1].toInt(), args[1].toInt())
+            }
+            "scenes" -> take.scenes.forEach { (n, s) -> println("$n. ${s.first}") }
+            "status" -> w.statuses().forEach { (task, status) -> println("$status\t$task") }
+            "transcript" -> w.transcript(args[1]).forEach(::println)
+            "files" -> w.sideBySide(*args.drop(1).map { Wrangler.File(demo.resolve(it)) }.toTypedArray())
+            "remove" -> args.drop(1).forEach(w::removeTask)
+            "probe" -> {
+                // Exercises every chat operation the take uses, on a throwaway task with a tiny prompt.
+                startClock()
+                w.newTask("robot-probe", hold = 1.seconds)
+                w.waitForSetup("robot-probe")
+                w.setMode("robot-probe", "Manual")
+                w.send("robot-probe", "Create a file named probe.txt containing the word hi. Do nothing else.")
+                w.waitUntil("the probe to ask for approval", 3.seconds * 60) { w.status("robot-probe") == "NEEDS_YOU" }
+                w.pressInChat("robot-probe", "Yes")
+                w.waitUntil("the probe to finish", 3.seconds * 60) { w.status("robot-probe") in setOf("DONE_UNREAD", "IDLE") }
+                w.transcript("robot-probe").forEach { log("  " + it.take(120)) }
+                w.removeTask("robot-probe")
+                log("✓ Probe passed")
+            }
+            "texts" -> robot.visibleTexts().forEach(::println)
+            "shot" -> w.windowShot(Path.of(args.getOrElse(1) { "robot.png" }))
+            else -> {
+                System.err.println(USAGE.trimIndent())
+                exitProcess(2)
+            }
+        }
+    } catch (e: Exception) {
+        System.err.println("✗ ${e.message ?: e}")
+        exitProcess(1)
+    }
+}
+
+private fun reachable() = runCatching { Socket("127.0.0.1", 8580).close() }.isSuccess
+
+/** Prints what isn't ready for a take. True if everything is. */
+private fun check(w: Wrangler, demo: Path): Boolean {
+    val problems = mutableListOf<String>()
+    if (!demo.resolve(".wrangler.json").exists()) problems += "$demo isn't the demo repository (set DEMO_REPO)"
+    if (!w.projectOpen()) problems += "no project open in the sandbox IDE: run setup"
+    else {
+        val tasks = w.statuses()
+        if (tasks.isNotEmpty()) problems += "Wrangler already has tasks: remove them first (${tasks.keys.joinToString()})"
+        val unmanaged = w.unmanagedWorktrees()
+        if (unmanaged.isNotEmpty()) problems += "leftover worktrees from an earlier run: ${unmanaged.joinToString()}"
+        if (w.stallMinutes != 1) problems += "Stalled after is ${w.stallMinutes} min, not 1: run setup"
+    }
+    val dirty = git(demo, "status", "--porcelain")
+    if (dirty.isNotBlank()) problems += "the demo repository's main checkout has changes:\n$dirty"
+    val branches = git(demo, "branch", "--list", "wrangler-demo-*").trim()
+    if (branches.isNotEmpty()) problems += "leftover branches: ${branches.lines().joinToString { it.trim() }}"
+    val busy = (8081..8090).filter { port -> runCatching { Socket("127.0.0.1", port).close() }.isSuccess }
+    if (busy.isNotEmpty()) problems += "ports in use (a task's server is still running?): $busy"
+
+    if (problems.isEmpty()) println("✓ Ready for a take.")
+    else problems.forEach { println("✗ $it") }
+    return problems.isEmpty()
+}
+
+private fun git(dir: Path, vararg args: String): String {
+    val p = ProcessBuilder("git", *args).directory(dir.toFile()).redirectErrorStream(true).start()
+    return p.inputStream.bufferedReader().readText().also { p.waitFor() }
+}
