@@ -20,6 +20,8 @@ usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
   files <path>...   show the demo repository's files side by side (tests the layout)
   remove <task>...  remove tasks, answering the dialogs (discards uncommitted work, deletes branches)
   probe             test every chat operation on a throwaway task (costs one tiny agent turn)
+  tidy              expire notifications older than 8 s
+  agent <task>...   whether each task's agent process is alive
   texts             every visible text in the IDE
   shot <file.png>   the sandbox IDE's window as drawn, at half size
 
@@ -79,6 +81,13 @@ fun main(args: Array<String>) {
                 w.removeTask("robot-probe")
                 log("✓ Probe passed")
             }
+            "tidy" -> {
+                println("notifications before: ${w.text("return com.intellij.notification.NotificationsManager.getNotificationsManager().getNotificationsOfType(com.intellij.notification.Notification, project).length")}")
+                w.tidyNotifications()
+                Thread.sleep(1000)
+                println("notifications after: ${w.text("return com.intellij.notification.NotificationsManager.getNotificationsManager().getNotificationsOfType(com.intellij.notification.Notification, project).length")}")
+            }
+            "agent" -> args.drop(1).forEach { println("#$it agent running: ${w.agentRunning(it)}") }
             "texts" -> robot.visibleTexts().forEach(::println)
             "shot" -> w.windowShot(Path.of(args.getOrElse(1) { "robot.png" }))
             else -> {

@@ -91,6 +91,11 @@ class Wrangler(val robot: RemoteRobot) {
     /** The setup script's state for task [ref]: NONE, RUNNING, FAILED, OK or SKIPPED. */
     fun setup(ref: String): String = text("return need(${jsString(ref)}).getSetup().name()")
 
+    /** Whether task [ref]'s agent process is alive: Idle counts, and Clean Up Merged skips such tasks. */
+    fun agentRunning(ref: String): Boolean = text(
+        "return cls('agents.SessionManager').getField('Companion').get(null).getInstance(project).status(need(${jsString(ref)}).getId()).getRunning()",
+    ) == "true"
+
     fun branch(ref: String): String = text("return need(${jsString(ref)}).getBranch()")
 
     /** Worktrees of the repository that Wrangler doesn't track (left over from another IDE's run). */
@@ -284,6 +289,36 @@ class Wrangler(val robot: RemoteRobot) {
         )
     }
 
+    // ---- Notifications ----
+
+    /**
+     * How long a notification stays before [tidyNotifications] expires it; null keeps them. IntelliJ fades a balloon
+     * only after it sees real mouse or keyboard input, which a take has none of, so without this they pile up.
+     */
+    var notificationLifetime: Duration? = 8.seconds
+
+    /** Expires notifications older than [notificationLifetime], as they'd fade with someone at the keyboard. */
+    fun tidyNotifications() {
+        val lifetime = notificationLifetime ?: return
+        run(
+            """
+            var ns = com.intellij.notification.NotificationsManager.getNotificationsManager()
+                .getNotificationsOfType(com.intellij.notification.Notification, project)
+            var cutoff = java.lang.System.currentTimeMillis() - ${lifetime.inWholeMilliseconds}
+            for (var i = 0; i < ns.length; i++) if (ns[i].getTimestamp() < cutoff) ns[i].expire()
+            """.trimIndent(),
+        )
+    }
+
+    /** Sleeps for [d], expiring notifications as they age. */
+    fun pause(d: Duration) {
+        val start = TimeSource.Monotonic.markNow()
+        while (start.elapsedNow() < d) {
+            runCatching { tidyNotifications() }
+            Thread.sleep(minOf(1.seconds, d - start.elapsedNow()).coerceAtLeast(Duration.ZERO).inWholeMilliseconds)
+        }
+    }
+
     // ---- Waiting ----
 
     /** Polls [condition] every [every] until it's true; fails after [timeout]. Prints what it waits for. */
@@ -293,7 +328,7 @@ class Wrangler(val robot: RemoteRobot) {
         while (true) {
             if (runCatching(condition).getOrElse { if (it is IllegalStateException) throw it else false }) return
             if (start.elapsedNow() > timeout) error("gave up after $timeout waiting for $what (statuses: ${statuses()})")
-            Thread.sleep(every.inWholeMilliseconds)
+            pause(every)
         }
     }
 
@@ -322,7 +357,7 @@ class Wrangler(val robot: RemoteRobot) {
             function model() { return cls('tasks.TaskService').getField('Companion').get(null).getInstance(project).getModel().getValue() }
             function settings() { return ApplicationManager.getApplication().getService(cls('settings.WranglerSettings')) }
             function chatFiles() { return project.getService(cls('ui.chat.ChatFiles')) }
-            function label(t) { return t.getTicketId() != null ? t.getTicketId() + ' ' + t.getName() : '' + t.getName() }
+            function label(t) { return '' + t.getName() }
             function task(ref) {
                 var ts = model().getTasks(), suffix = '#' + ref
                 for (var i = 0; i < ts.size(); i++) {

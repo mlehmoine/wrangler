@@ -17,7 +17,7 @@ class Take(private val w: Wrangler, private val demo: Path) {
 
     private fun hold(d: Duration, still: String? = null) {
         if (still != null) log("📷 $still: hold ${d.inWholeSeconds}s")
-        Thread.sleep(d.inWholeMilliseconds)
+        w.pause(d)
     }
 
     private fun startTask(n: Int, title: String, mode: String, prompt: String?, newTaskStill: String? = null) {
@@ -68,8 +68,14 @@ class Take(private val w: Wrangler, private val demo: Path) {
         5 to ("A task that needs you (#3)" to {
             startTask(3, "Validate new items", "Manual", "Fix this issue (`gh issue view`). Add tests, smoke-test it, and commit.")
             w.openChat("2") // look away, so the notification is what tells you
-            w.waitUntil("#3 to need attention", 5.minutes) { w.status("3") == "NEEDS_YOU" }
-            hold(6.seconds, still = "S5 needs attention (notification and status bar)")
+            w.tidyNotifications()
+            w.notificationLifetime = null // this still is the notification
+            try {
+                w.waitUntil("#3 to need attention", 5.minutes) { w.status("3") == "NEEDS_YOU" }
+                hold(6.seconds, still = "S5 needs attention (notification and status bar)")
+            } finally {
+                w.notificationLifetime = 8.seconds
+            }
         }),
         6 to ("A stalled task (#4)" to {
             // Start #4 once #1 is done, so the hero shot (about 90 s later) has a done task too.
@@ -131,6 +137,11 @@ class Take(private val w: Wrangler, private val demo: Path) {
             val branch = w.branch("1")
             log("Merging $branch into main (off camera)")
             git("merge", "--no-edit", branch)
+            // Clean Up Merged skips tasks whose agent is alive, and an Idle agent is.
+            if (w.agentRunning("1")) {
+                w.taskAction("1", "Wrangler.StopAgent")
+                w.waitUntil("#1's agent to stop", 1.minutes, every = 1.seconds) { !w.agentRunning("1") }
+            }
             w.toolbarAction("Wrangler.CleanupMerged")
             w.waitUntil("the clean-up dialog", 1.minutes, every = 1.seconds) { w.robot.exists(DELETE_BRANCHES) }
             w.robot.component(DELETE_BRANCHES).runJs("if (!component.isSelected()) component.doClick()", runInEdt = true)
