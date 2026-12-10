@@ -258,17 +258,35 @@ object Subagents {
     /** What the chat shows at the top level, and each Agent card's sub-agent's tool calls, by the card's id. */
     data class Nested(val items: List<ChatItem>, val children: Map<String, List<ChatItem.ToolCard>>)
 
-    /** A sub-agent's calls go inside its Agent card; a call whose Agent card isn't in [items] stays where it is. */
+    /**
+     * A sub-agent's calls go inside its Agent card; a call whose Agent card isn't in [items] stays where it is.
+     *
+     * Each Agent card comes out as its sub-agent's: running while any of its calls is (a sub-agent in the background,
+     * whose Agent call returns as soon as it's launched), and timed to the last of them to finish.
+     */
     fun nest(items: List<ChatItem>): Nested {
         val agentCards = items.filterIsInstance<ChatItem.ToolCard>().filter { it.subagent }.map { it.id }.toSet()
         if (agentCards.isEmpty()) return Nested(items, emptyMap())
-        val children = LinkedHashMap<String, MutableList<ChatItem.ToolCard>>()
+        val raw = LinkedHashMap<String, MutableList<ChatItem.ToolCard>>()
         val top = items.filter { item ->
             val parent = (item as? ChatItem.ToolCard)?.parentId?.takeIf { it in agentCards } ?: return@filter true
-            children.getOrPut(parent) { mutableListOf() } += item as ChatItem.ToolCard
+            raw.getOrPut(parent) { mutableListOf() } += item as ChatItem.ToolCard
             false
         }
-        return Nested(top, children)
+        val settled = HashMap<String, ChatItem.ToolCard>()
+        fun settle(card: ChatItem.ToolCard, inProgress: Set<String> = emptySet()): ChatItem.ToolCard {
+            if (!card.subagent || card.id in inProgress) return card
+            settled[card.id]?.let { return it }
+            val calls = raw[card.id].orEmpty().map { settle(it, inProgress + card.id) }
+            val result = when {
+                !card.status.finished -> card
+                calls.any { !it.status.finished } -> card.copy(status = ToolStatus.IN_PROGRESS, finishedAt = null)
+                else -> card.copy(finishedAt = (calls.mapNotNull { it.finishedAt } + listOfNotNull(card.finishedAt)).maxOrNull())
+            }
+            return result.also { settled[card.id] = it }
+        }
+        fun settleItem(item: ChatItem) = if (item is ChatItem.ToolCard) settle(item) else item
+        return Nested(top.map(::settleItem), raw.mapValuesTo(LinkedHashMap()) { (_, calls) -> calls.map(::settle) })
     }
 
     /**
