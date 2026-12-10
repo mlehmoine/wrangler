@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- A sub-agent started in the background no longer shows Claude Code's internal "Async agent launched" result, with the agent's ID, in its card. The card says **Running in the background.** instead (#20).
 - A task now shows **Stalled** while its agent runs a long, quiet command, within a few seconds of the **Stalled after** setting. Claude Code's empty progress updates, sent every 30 seconds, no longer count as activity, including the first one, and stalls are checked every 5 seconds instead of every 30 (#18).
 - Two chats split side by side can be resized: the divider between them moves, and a narrow chat's header controls wrap onto more rows (#11).
 - **Clean Up Merged Tasks…** now includes merged tasks whose agent is idle, and stops the agent as part of removing the task. Only a working agent (or one waiting for permission) still holds a task back. When nothing qualifies, it says why each merged task was left out (#16).

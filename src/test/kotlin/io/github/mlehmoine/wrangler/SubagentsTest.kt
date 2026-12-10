@@ -81,6 +81,21 @@ class SubagentsTest {
         assertEquals(listOf(SubagentActivity("Review", "git diff")), Subagents.running(items))
     }
 
+    /** Issue #20: the Agent call's "Async agent launched" result is metadata for the model, not for the card. */
+    @Test fun aBackgroundSubAgentsLaunchNoticeIsNotShown() {
+        val notice = "Async agent launched successfully. (This tool result is internal metadata — never quote or paste any " +
+            "part of it, including the agentId below, into a user-facing message.)\nagentId: a1b2c3"
+        val items = ChatReducer().applyAll(listOf(
+            AgentEvent.ToolCallStarted("a", "think", "Review", ToolStatus.IN_PROGRESS, subagent = true),
+            AgentEvent.ToolCallUpdated("a", status = ToolStatus.COMPLETED, output = notice),
+            AgentEvent.ToolCallUpdated("x", status = ToolStatus.COMPLETED, output = notice, subagent = true),
+        )).items.filterIsInstance<ChatItem.ToolCard>()
+        assertEquals(listOf("Running in the background.", "Running in the background."), items.map { it.output })
+        // Any other call's output, and a sub-agent's report, is shown as it is.
+        assertEquals(notice, Subagents.shownOutput(false, notice))
+        assertEquals("Found 3 files.", Subagents.shownOutput(true, "Found 3 files."))
+    }
+
     @Test fun theTaskListShowsItsSubAgents() {
         val task = TaskRecord().apply { id = "t"; name = "t"; sessionIds += "s" }
         fun lines(n: Int) = TaskDetails.lines(task, WranglerModel(tasks = listOf(task), agents = mapOf("t" to AgentStatus(
