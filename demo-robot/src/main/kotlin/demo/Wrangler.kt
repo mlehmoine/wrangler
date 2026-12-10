@@ -260,34 +260,48 @@ class Wrangler(val robot: RemoteRobot) {
     )
 
     /**
-     * Scrolls the chat so the [last] (or first) transcript card whose name contains [label] sits [top] pixels below
-     * the transcript's top, or as near as it goes: a card near the end of the chat can't scroll higher than the end
-     * allows. Returns false if the card isn't on screen afterwards. The transcript is a lazy list, so a card far off
-     * screen may be missing from the accessibility tree: then it scrolls up looking for it.
+     * Brings the chat's newest transcript card whose name contains [label] to [top] pixels below the transcript's top,
+     * or as near as it goes (a card near the end can't scroll higher than the end allows), expanding it if [expand].
+     * Returns false if the card isn't on screen afterwards.
+     *
+     * The transcript is a lazy list: only cards on screen are in the accessibility tree, and their order there isn't
+     * reliably the order on screen. So it starts from the end, scrolls up until a card turns up, and always takes the
+     * lowest one on screen, which is the newest.
      */
-    fun scrollChatTo(ref: String, label: String, last: Boolean = true, top: Int = 12): Boolean {
+    fun scrollChatTo(ref: String, label: String, expand: Boolean = false, top: Int = 12): Boolean {
+        repeat(8) { wheel(ref, 25) }
+        Thread.sleep(500)
+        var expanded = !expand
         var previous: Int? = null
         var stuck = 0
-        repeat(60) {
-            // "<card's offset from the transcript's top> <transcript height>", or "none <height>" while it's missing.
-            val (y, height) = text(
+        repeat(80) {
+            // "<card's offset from the transcript's top> <transcript height> <expanded>", or "none <height>".
+            val parts = text(
                 """
                 var panel = one(chatRoot(${jsString(ref)}), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
-                var hits = accessible(${jsString(ref)}).filter(function (n) {
-                    return n.name.indexOf(${jsString(label)}) >= 0 && n.ac.getAccessibleAction() != null && n.ac.getAccessibleComponent() != null
-                })
-                if (hits.length == 0) return 'none ' + panel.getHeight()
-                var hit = hits[${if (last) "hits.length - 1" else "0"}]
-                return Math.round(hit.ac.getAccessibleComponent().getLocationOnScreen().y - panel.getLocationOnScreen().y) + ' ' + panel.getHeight()
+                var hit = lowestCard(${jsString(ref)}, ${jsString(label)})
+                if (hit == null) return 'none ' + panel.getHeight()
+                return Math.round(hit.ac.getAccessibleComponent().getLocationOnScreen().y - panel.getLocationOnScreen().y) +
+                    ' ' + panel.getHeight() + ' ' + (hit.name.indexOf('▾') >= 0)
                 """.trimIndent(),
             ).trim().split(" ")
-            val offset = y.toDoubleOrNull()?.toInt()
-            val visible = offset != null && offset in 0 until (height.toDoubleOrNull()?.toInt() ?: 0) - 30
+            val offset = parts[0].toDoubleOrNull()?.toInt()
+            val height = parts[1].toDoubleOrNull()?.toInt() ?: 0
+            if (offset != null && !expanded) {
+                if (parts.getOrNull(2) != "true") {
+                    run("var hit = lowestCard(${jsString(ref)}, ${jsString(label)}); if (hit != null) hit.ac.getAccessibleAction().doAccessibleAction(0)")
+                    Thread.sleep(800)
+                }
+                expanded = true
+                previous = null
+                return@repeat
+            }
+            val visible = offset != null && offset in 0 until height - 30
             // Scrolling no longer moves it: it's as high (or low) as the chat goes.
             if (offset != null && offset == previous) { if (++stuck >= 2) return visible } else stuck = 0
             previous = offset
             val notches = when {
-                offset == null -> -3                   // missing: it's above, since the chat sticks to its end
+                offset == null -> -2                   // not on screen yet: it's above, as this started from the end
                 offset in top - 15..top + 15 -> return true
                 offset > top -> ((offset - top) / 60).coerceIn(1, 5)
                 else -> -((top - offset) / 60).coerceIn(1, 5)
@@ -483,6 +497,18 @@ class Wrangler(val robot: RemoteRobot) {
                     for (var i = 0; i < ac.getAccessibleChildrenCount(); i++) { var c = ac.getAccessibleChild(i); if (c != null) walk(c.getAccessibleContext()) }
                 })(panel.getAccessibleContext())
                 return out
+            }
+            function lowestCard(ref, label) {
+                var panel = one(chatRoot(ref), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
+                var top = panel.getLocationOnScreen().y, bottom = top + panel.getHeight(), best = null, bestY = -1
+                var hits = accessible(ref)
+                for (var i = 0; i < hits.length; i++) {
+                    var n = hits[i], comp = n.ac.getAccessibleComponent()
+                    if (n.name.indexOf(label) < 0 || n.ac.getAccessibleAction() == null || comp == null) continue
+                    var y = comp.getLocationOnScreen().y
+                    if (y >= top - 400 && y < bottom && y > bestY) { best = n; bestY = y }
+                }
+                return best
             }
             function taskTree() {
                 return one(ToolWindowManager.getInstance(project).getToolWindow('Wrangler').getComponent(), function (c) {

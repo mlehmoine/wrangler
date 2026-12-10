@@ -101,7 +101,7 @@ Reopen any issues the agents closed (they shouldn't: nothing is pushed).
 | `transcript <task>` | a chat's transcript as the driver sees it (task: issue number or name) |
 | `shot <file.png>` | the sandbox window as drawn, at half size, whatever Space it's on |
 | `files <path>...` | show demo repository files side by side (tests the layout) |
-| `scrollto <task> [label]` | scroll a chat so its last card naming `label` (default `scripts/smoke.sh`) is at the top |
+| `scrollto <task> [label]` | expand a chat's newest card naming `label` (default: the smoke test) and scroll it to the top |
 | `width [fraction]` | the Wrangler tool window's width, or set it (`0.22` = 22% of the window) |
 | `texts` | every visible text in the IDE |
 | `js <file.js>` | run a script's body in the IDE, with the driver's helpers, and print what it returns |

@@ -128,10 +128,7 @@ class Take(private val w: Wrangler, private val demo: Path) {
             hold(2.seconds)
             // Each chat shows its latest smoke test at the top, expanded: `▸ Pantry on http://localhost:808x`.
             for (n in three) {
-                if (!w.scrollChatTo("$n", "scripts/smoke.sh")) { log("⚠ #$n: no smoke-test card to show"); continue }
-                runCatching { w.pressInChat("$n", "scripts/smoke.sh", last = true, unlessContains = "▾") }
-                w.pause(1.seconds)
-                w.scrollChatTo("$n", "scripts/smoke.sh")
+                if (!w.scrollChatTo("$n", "Run, scripts/smoke.sh", expand = true)) log("⚠ #$n: no smoke-test card to show")
             }
             hold(8.seconds, still = "S8 side by side")
             w.setWranglerWidth(wranglerWidth.toDouble())
