@@ -216,13 +216,26 @@ class Wrangler(val robot: RemoteRobot) {
             Thread.sleep(millisPerChar)
         }
         Thread.sleep(400)
-        run(
-            """
-            var send = one(chatRoot(${jsString(ref)}), function (c) { return typeof c.doClick === 'function' && c.getText() == 'Send' })
-            later(function () { send.doClick() })
-            """.trimIndent(),
-        )
+        // A click on a Send button that isn't enabled yet does nothing, and the draft is lost when the chat is next
+        // closed: keep clicking until the message box empties.
+        val start = TimeSource.Monotonic.markNow()
+        while (true) {
+            run(
+                """
+                var send = one(chatRoot(${jsString(ref)}), function (c) { return typeof c.doClick === 'function' && c.getText() == 'Send' })
+                later(function () { if (send.isEnabled()) send.doClick() })
+                """.trimIndent(),
+            )
+            Thread.sleep(1500)
+            if (messageBox(ref).isBlank()) return
+            if (start.elapsedNow() > 60.seconds) error("#$ref: the message is still in its box after a minute of pressing Send")
+        }
     }
+
+    /** What's typed in the chat's message box. */
+    fun messageBox(ref: String): String = text(
+        "return one(chatRoot(${jsString(ref)}), function (c) { return c.getClass().getSimpleName() == 'EditorComponentImpl' }).getEditor().getDocument().getText()",
+    )
 
     /** The chat transcript's text, one line per card or paragraph (through accessibility: it's Compose). */
     fun transcript(ref: String): List<String> =
