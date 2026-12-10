@@ -246,6 +246,66 @@ class Wrangler(val robot: RemoteRobot) {
         """.trimIndent(),
     )
 
+    /**
+     * Scrolls the chat until the [last] (or first) transcript card whose name contains [label] sits [top] pixels below
+     * the transcript's top. The transcript is a lazy list, so a card off screen isn't in the accessibility tree at all:
+     * it scrolls up looking for it, then nudges it into place. Returns false if the card never turned up.
+     */
+    fun scrollChatTo(ref: String, label: String, last: Boolean = true, top: Int = 12): Boolean {
+        repeat(60) {
+            // The card's offset from the transcript's top, or 'none' while it's off screen.
+            val y = text(
+                """
+                var panel = one(chatRoot(${jsString(ref)}), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
+                var hits = accessible(${jsString(ref)}).filter(function (n) {
+                    return n.name.indexOf(${jsString(label)}) >= 0 && n.ac.getAccessibleAction() != null && n.ac.getAccessibleComponent() != null
+                })
+                if (hits.length == 0) return 'none'
+                var hit = hits[${if (last) "hits.length - 1" else "0"}]
+                return Math.round(hit.ac.getAccessibleComponent().getLocationOnScreen().y - panel.getLocationOnScreen().y)
+                """.trimIndent(),
+            ).trim()
+            val offset = y.toDoubleOrNull()?.toInt()
+            val notches = when {
+                offset == null -> -3                   // not composed yet: it's above, since the chat sticks to its end
+                offset in top - 15..top + 15 -> return true
+                offset > top -> ((offset - top) / 60).coerceIn(1, 5)
+                else -> -((top - offset) / 60).coerceIn(1, 5)
+            }
+            wheel(ref, notches)
+            Thread.sleep(250)
+        }
+        return false
+    }
+
+    /** Turns the mouse wheel over the chat's transcript, without moving the pointer: positive scrolls down. */
+    private fun wheel(ref: String, notches: Int) = run(
+        """
+        var panel = one(chatRoot(${jsString(ref)}), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
+        var x = Math.floor(panel.getWidth() / 2), y = Math.floor(panel.getHeight() / 3)
+        var target = javax.swing.SwingUtilities.getDeepestComponentAt(panel, x, y) || panel
+        var p = javax.swing.SwingUtilities.convertPoint(panel, x, y, target)
+        later(function () {
+            target.dispatchEvent(new java.awt.event.MouseWheelEvent(target, java.awt.event.MouseEvent.MOUSE_WHEEL,
+                java.lang.System.currentTimeMillis(), 0, p.x, p.y, 0, false,
+                java.awt.event.MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, $notches))
+        })
+        """.trimIndent(),
+    )
+
+    /** The Wrangler tool window's width in pixels. */
+    fun wranglerWidth(): Int = text("return ToolWindowManager.getInstance(project).getToolWindow('Wrangler').getComponent().getWidth()").trim().toDouble().toInt()
+
+    /** Sets the Wrangler tool window's width: a [fraction] of the IDE window's when under 1, else pixels. */
+    fun setWranglerWidth(fraction: Double) = run(
+        """
+        var tw = ToolWindowManager.getInstance(project).getToolWindow('Wrangler')
+        var frame = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)
+        var want = $fraction < 1 ? Math.round(frame.getWidth() * $fraction) : $fraction
+        later(function () { tw.stretchWidth(want - tw.getComponent().getWidth()) })
+        """.trimIndent(),
+    )
+
     // ---- Editor layout ----
 
     sealed interface Pane

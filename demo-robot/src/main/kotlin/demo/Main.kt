@@ -26,6 +26,8 @@ usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
   agent <task>...   whether each task's agent process is alive
   mode <task>       the chat's permission mode
   chat <task>       open a task's chat (the transcript reader sees only the chat on screen)
+  scrollto <task> [label]  scroll a chat so the last card naming label (default scripts/smoke.sh) is at its top
+  width [fraction]  the Wrangler tool window's width, or set it (0.22 = 22% of the window; 600 = pixels)
   texts             every visible text in the IDE
   shot <file.png>   the sandbox IDE's window as drawn, at half size
 
@@ -115,6 +117,8 @@ fun main(args: Array<String>) {
             "agent" -> args.drop(1).forEach { println("#$it agent running: ${w.agentRunning(it)}") }
             "mode" -> println(w.text("var c = modeCombo(${jsString(args[1])}); return c == null ? 'no modes yet' : c.getSelectedItem().getName()"))
             "chat" -> w.openChat(args[1])
+            "scrollto" -> println(if (w.scrollChatTo(args[1], args.getOrElse(2) { "scripts/smoke.sh" })) "scrolled" else "card not found")
+            "width" -> if (args.size > 1) w.setWranglerWidth(args[1].toDouble()) else println(w.wranglerWidth())
             "stallprobe" -> {
                 // Runs the quiet script on a throwaway task and shows whether Wrangler counts its heartbeats as progress.
                 startClock()

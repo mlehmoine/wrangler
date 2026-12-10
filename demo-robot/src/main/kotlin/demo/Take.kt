@@ -117,10 +117,21 @@ class Take(private val w: Wrangler, private val demo: Path) {
                 w.send("$n", "Smoke-test that against the running app.")
             }
             w.waitUntil("the three smoke tests", 10.minutes, every = 3.seconds) { three.all(::finished) }
+            // A narrow task list gives the three chats room: at full width their headers stack up and squeeze the
+            // smoke tests off the bottom.
+            val wranglerWidth = w.wranglerWidth()
+            w.setWranglerWidth(0.22)
             w.sideBySide(*three.map { Wrangler.Chat("$it") }.toTypedArray())
             hold(2.seconds)
-            for (n in three) runCatching { w.pressInChat("$n", "scripts/smoke.sh", last = true, unlessContains = "▾") }
+            // Each chat shows its latest smoke test at the top, expanded: `▸ Pantry on http://localhost:808x`.
+            for (n in three) {
+                if (!w.scrollChatTo("$n", "scripts/smoke.sh")) { log("⚠ #$n: no smoke-test card to show"); continue }
+                runCatching { w.pressInChat("$n", "scripts/smoke.sh", last = true, unlessContains = "▾") }
+                w.pause(1.seconds)
+                w.scrollChatTo("$n", "scripts/smoke.sh")
+            }
             hold(8.seconds, still = "S8 side by side")
+            w.setWranglerWidth(wranglerWidth.toDouble())
         }),
         9 to ("Approve, then review the work" to {
             w.sideBySide(Wrangler.Chat("3"))

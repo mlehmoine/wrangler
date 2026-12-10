@@ -101,6 +101,8 @@ Reopen any issues the agents closed (they shouldn't: nothing is pushed).
 | `transcript <task>` | a chat's transcript as the driver sees it (task: issue number or name) |
 | `shot <file.png>` | the sandbox window as drawn, at half size, whatever Space it's on |
 | `files <path>...` | show demo repository files side by side (tests the layout) |
+| `scrollto <task> [label]` | scroll a chat so its last card naming `label` (default `scripts/smoke.sh`) is at the top |
+| `width [fraction]` | the Wrangler tool window's width, or set it (`0.22` = 22% of the window) |
 | `texts` | every visible text in the IDE |
 
 `http://127.0.0.1:8580` in a browser shows the IDE's live component tree, for finding XPaths.
@@ -115,7 +117,8 @@ The scenes are in `src/main/kotlin/demo/Take.kt`, built from `Wrangler.kt`:
 | `setMode`, `send` | set up and prompt its chat |
 | `status`, `transcript` | read its state |
 | `pressInChat`, `taskAction`, `toolbarAction` | press things |
-| `sideBySide` | lay out the editor area |
+| `sideBySide`, `setWranglerWidth` | lay out the editor area and the task list |
+| `scrollChatTo` | bring a transcript card to the top of its chat |
 | `waitUntil` | wait for a condition |
 
 Gotchas, all handled in `Robot.kt` and `Wrangler.kt`:
