@@ -368,6 +368,10 @@ class Wrangler(val robot: RemoteRobot) {
                 }
                 return null
             }
+            function pendingPermission(ref) {
+                var a = model().getAgents().get(need(ref).getId())
+                return a == null || a.getActivity() == null ? '' : '' + a.getActivity()
+            }
             function need(ref) { var t = task(ref); if (t == null) throw 'no task ' + ref; return t }
             function later(f) { ApplicationManager.getApplication().invokeLater(new java.lang.Runnable({ run: f }), ModalityState.any()) }
             function all(root, pred) {

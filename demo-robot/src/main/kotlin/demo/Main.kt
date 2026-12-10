@@ -67,7 +67,10 @@ fun main(args: Array<String>) {
                 take.run(args[1].toInt(), args[1].toInt())
             }
             "scenes" -> take.scenes.forEach { (n, s) -> println("$n. ${s.first}") }
-            "status" -> w.statuses().forEach { (task, status) -> println("$status\t$task") }
+            "status" -> w.statuses().forEach { (task, status) ->
+                val asking = if (status == "NEEDS_YOU") w.text("return pendingPermission(${jsString(task)})") else ""
+                println("$status\t$task" + if (asking.isNotBlank()) "\t($asking)" else "")
+            }
             "transcript" -> w.transcript(args[1]).forEach(::println)
             "files" -> w.sideBySide(*args.drop(1).map { Wrangler.File(demo.resolve(it)) }.toTypedArray())
             "remove" -> args.drop(1).forEach(w::removeTask)

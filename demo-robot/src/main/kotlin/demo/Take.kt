@@ -32,7 +32,19 @@ class Take(private val w: Wrangler, private val demo: Path) {
         log("#$n: prompt sent ($mode)")
     }
 
-    private fun finished(n: Int) = w.status("$n") in setOf("DONE_UNREAD", "IDLE")
+    /**
+     * Whether task [n] has finished its turn. Fails at once if it's waiting for permission: only #3 (Manual) is meant
+     * to ask, so a request from another task (a command or tool the allowlist doesn't cover) would stall the take.
+     */
+    private fun finished(n: Int): Boolean {
+        val status = w.status("$n")
+        if (status == "NEEDS_YOU" && n != 3) {
+            val asking = runCatching { w.text("return pendingPermission(${jsString("$n")})") }.getOrDefault("")
+            error("#$n is waiting for permission${if (asking.isNotBlank()) ": $asking" else ""}. Answer it in its chat, " +
+                "and allow that command or tool in the demo's .claude/settings.json so it doesn't ask again")
+        }
+        return status in setOf("DONE_UNREAD", "IDLE")
+    }
 
     val scenes: Map<Int, Pair<String, () -> Unit>> = linkedMapOf(
         1 to ("Empty start" to {
@@ -80,7 +92,7 @@ class Take(private val w: Wrangler, private val demo: Path) {
         6 to ("A stalled task (#4)" to {
             // Start #4 once #1 is done, so the hero shot (about 90 s later) has a done task too.
             runCatching { w.waitUntil("#1 to finish before starting #4", 8.minutes) { finished(1) } }
-                .onFailure { log("#1 is still working; starting #4 anyway") }
+                .onFailure { if (w.status("1") == "NEEDS_YOU") throw it else log("#1 is still working; starting #4 anyway") }
             startTask(
                 4, "Search and pagination", "Accept edits",
                 "First run `scripts/integration-tests.sh` in the foreground (not in the background) and wait for it: it " +
