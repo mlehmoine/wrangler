@@ -24,8 +24,10 @@ It's a separate Gradle build. The plugin's build never sees its dependencies, an
    ./gradlew runIdeForUiTests
    ```
 
-   It's IntelliJ IDEA with this branch's Wrangler and the robot server, listening on `127.0.0.1:8580`. Its
-   settings persist in `.intellijPlatform/sandbox/`, separate from `runIde`'s.
+   It's IntelliJ IDEA with this branch's Wrangler and the robot server, listening on `127.0.0.1:8580`. It opens
+   `~/projects/wrangler-demo` (or `DEMO_REPO`) straight away. Its settings persist in `.intellijPlatform/sandbox/`,
+   separate from `runIde`'s. Quitting it, or closing its last window, ends the Gradle command; start it again the
+   same way.
 
 2. **Close `wrangler-demo` in your normal IDE.** Both IDEs would see the same worktrees.
 

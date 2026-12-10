@@ -149,6 +149,9 @@ intellijPlatformTesting {
                     '-Djb.consents.confirmation.enabled=false',
                     '-Dide.show.tips.on.startup.default.value=false',
                 ] } as CommandLineArgumentProvider)
+                // Opens the demo project directly: otherwise the IDE starts on its Welcome screen, and closing that quits it.
+                def demoRepo = providers.environmentVariable('DEMO_REPO').orElse(System.getProperty('user.home') + '/projects/wrangler-demo')
+                argumentProviders.add({ [demoRepo.get()] } as CommandLineArgumentProvider)
             }
             plugins {
                 // Groovy can't use the Kotlin default version, so it's pinned: the latest at packages.jetbrains.team.
