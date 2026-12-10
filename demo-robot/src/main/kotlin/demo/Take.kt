@@ -113,11 +113,20 @@ class Take(private val w: Wrangler, private val demo: Path) {
         9 to ("Approve, then review the work" to {
             w.sideBySide(Wrangler.Chat("3"))
             hold(3.seconds)
+            // Accept edits first: a mode applies to new requests, and #3 asks for its next edit the moment this one is
+            // approved. Switched afterwards, that next request stayed waiting in Manual.
+            w.setMode("3", "Accept edits")
+            hold(2.seconds)
             w.pressInChat("3", "Yes")
             log("#3 approved")
-            hold(2.seconds)
-            w.setMode("3", "Accept edits")
-            hold(3.seconds)
+            // Any request that was already queued before the switch still needs a Yes.
+            w.pause(3.seconds)
+            repeat(10) {
+                if (w.status("3") != "NEEDS_YOU") return@repeat
+                runCatching { w.pressInChat("3", "Yes") }.onSuccess { log("#3: approved a request queued before the switch") }
+                w.pause(3.seconds)
+            }
+            if (w.status("3") == "NEEDS_YOU") log("#3 still needs attention: check its chat")
             w.taskAction("1", "Wrangler.ShowChanges")
             hold(6.seconds, still = "S4a changes")
             w.taskAction("1", "Wrangler.ShowBranchHistory")

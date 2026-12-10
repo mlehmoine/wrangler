@@ -24,6 +24,7 @@ usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
   probe             test every chat operation on a throwaway task (costs one tiny agent turn)
   tidy              expire notifications older than 8 s
   agent <task>...   whether each task's agent process is alive
+  mode <task>       the chat's permission mode
   chat <task>       open a task's chat (the transcript reader sees only the chat on screen)
   texts             every visible text in the IDE
   shot <file.png>   the sandbox IDE's window as drawn, at half size
@@ -109,6 +110,7 @@ fun main(args: Array<String>) {
                 println("notifications after: ${w.text("return com.intellij.notification.NotificationsManager.getNotificationsManager().getNotificationsOfType(com.intellij.notification.Notification, project).length")}")
             }
             "agent" -> args.drop(1).forEach { println("#$it agent running: ${w.agentRunning(it)}") }
+            "mode" -> println(w.text("var c = modeCombo(${jsString(args[1])}); return c == null ? 'no modes yet' : c.getSelectedItem().getName()"))
             "chat" -> w.openChat(args[1])
             "stallprobe" -> {
                 // Runs the quiet script on a throwaway task and shows whether Wrangler counts its heartbeats as progress.
