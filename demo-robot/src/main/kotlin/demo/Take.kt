@@ -111,10 +111,13 @@ class Take(private val w: Wrangler, private val demo: Path) {
         8 to ("Parallel runs, no port clashes" to {
             val three = listOf(1, 2, 5)
             w.waitUntil("#1, #2 and #5 to finish", 20.minutes, every = 5.seconds) { three.all(::finished) }
+            // One path each, named: left to choose, agents test several paths (#1's output then overflows its card, so
+            // its port scrolls out of view) or a 404 on purpose (a red ✗ and "Exit code 1" on camera).
+            val paths = mapOf(1 to "/items/expiring", 2 to "/recipes/cookable", 5 to "/recipes/3/shopping-list")
             for (n in three) {
                 w.openChat("$n")
                 hold(1.seconds)
-                w.send("$n", "Smoke-test that against the running app.")
+                w.send("$n", "Run `scripts/smoke.sh ${paths.getValue(n)}` once more, with just that path.")
             }
             w.waitUntil("the three smoke tests", 10.minutes, every = 3.seconds) { three.all(::finished) }
             // A narrow task list gives the three chats room: at full width their headers stack up and squeeze the
