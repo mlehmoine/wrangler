@@ -20,8 +20,8 @@ import kotlinx.coroutines.launch
 import javax.swing.JComponent
 
 /**
- * Bulk cleanup (DESIGN §3.6 rule 6): removes tasks whose worktree is clean, whose agent isn't running, and whose branch
- * is merged into its base, after you confirm the list. Never by age, never anything with uncommitted work; each removal
+ * Bulk cleanup (DESIGN §3.6 rule 6): removes tasks whose worktree is clean, whose agent isn't busy (an idle agent is
+ * stopped as part of the removal), and whose branch is merged into its base, after you confirm the list. Never by age, never anything with uncommitted work; each removal
  * goes through the same safe steps as Remove Task.
  */
 class CleanupFlow(private val project: Project) {
@@ -33,13 +33,30 @@ class CleanupFlow(private val project: Project) {
     private suspend fun run() {
         val repo = service.repoRoot() ?: return
         val remover = TaskRemover(repo, service.ops)
-        val candidates = withBackgroundProgress(project, WranglerBundle.message("cleanupFlow.progress.looking")) {
-            service.model.value.tasks
-                .filter { it.worktreePath.isNotBlank() && !it.mainCheckout && !sessions.status(it.id).running && RemoveTaskFlow.blocker(project, it) == null }
-                .filter { eligible(runCatching { remover.check(it) }.getOrNull(), runCatching { service.ops.branchMoved(repo, it.branch) }.getOrDefault(false)) }
+        val candidates = mutableListOf<TaskRecord>()
+        // Merged tasks left out, and why: shown when nothing qualifies, so you can tell which rule failed.
+        val passedOver = mutableListOf<String>()
+        withBackgroundProgress(project, WranglerBundle.message("cleanupFlow.progress.looking")) {
+            for (task in service.model.value.tasks) {
+                if (task.worktreePath.isBlank() || task.mainCheckout) continue
+                val check = runCatching { remover.check(task) }.getOrNull()
+                val moved = runCatching { service.ops.branchMoved(repo, task.branch) }.getOrDefault(false)
+                // An idle agent doesn't hold a task back: removal stops it. Only a busy one does (via the blocker).
+                val blocker = RemoveTaskFlow.blocker(project, task)
+                if (blocker == null && eligible(check, moved)) { candidates += task; continue }
+                // A dirty worktree hides whether the branch is merged; ask separately so it can be reported.
+                val merged = moved && when (check) {
+                    is TaskRemover.Check.Clean -> check.canDeleteBranch
+                    is TaskRemover.Check.Dirty -> runCatching { remover.branchCheck(task).canDeleteBranch }.getOrDefault(false)
+                    else -> false
+                }
+                if (merged) skipReason(task.name, check, blocker)?.let { passedOver += it }
+            }
         }
         if (candidates.isEmpty()) {
-            ui { Messages.showInfoMessage(project, WranglerBundle.message("cleanupFlow.nothing"), WranglerBundle.message("cleanupFlow.title")) }
+            val message = if (passedOver.isEmpty()) WranglerBundle.message("cleanupFlow.nothing")
+                else WranglerBundle.message("cleanupFlow.nothing.passedOver", passedOver.joinToString("\n"))
+            ui { Messages.showInfoMessage(project, message, WranglerBundle.message("cleanupFlow.title")) }
             return
         }
         val dialog = ui { ConfirmDialog(candidates).takeIf { it.showAndGet() } } ?: return
@@ -55,7 +72,7 @@ class CleanupFlow(private val project: Project) {
                 // Marked first, so no agent starts once the checks below have passed.
                 if (!service.beginRemoval(task.id)) { skipped += WranglerBundle.message("cleanupFlow.skipped.alreadyRemoving", task.name); continue }
                 try {
-                    if (sessions.status(task.id).running) { skipped += WranglerBundle.message("cleanupFlow.skipped.agentRunning", task.name); continue }
+                    if (sessions.status(task.id).busy) { skipped += WranglerBundle.message("cleanupFlow.skipped.agentRunning", task.name); continue }
                     RemoveTaskFlow.blocker(project, task)?.let { skipped += it; continue }
                     // Waits for a start that was under way when the task was marked (it got past the mark's check).
                     sessions.stopNow(task.id)
@@ -113,5 +130,15 @@ class CleanupFlow(private val project: Project) {
          */
         fun eligible(check: TaskRemover.Check?, branchMoved: Boolean): Boolean =
             branchMoved && check is TaskRemover.Check.Clean && check.canDeleteBranch
+
+        /**
+         * Why a merged task named [name] isn't offered: [blocker] (from [RemoveTaskFlow.blocker]) first, else what
+         * [check] found. Null when nothing explains it (e.g. the check failed).
+         */
+        fun skipReason(name: String, check: TaskRemover.Check?, blocker: String?): String? = blocker ?: when (check) {
+            is TaskRemover.Check.Dirty -> WranglerBundle.message("cleanupFlow.passedOver.dirty", name)
+            is TaskRemover.Check.Missing -> WranglerBundle.message("cleanupFlow.passedOver.missing", name)
+            else -> null
+        }
     }
 }

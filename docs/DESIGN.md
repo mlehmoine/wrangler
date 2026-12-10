@@ -279,8 +279,9 @@ Hard rules, not settings:
    While a removal runs, the task's chat starts no agent and sends nothing; once removed,
    its agent is stopped and its session logs, setup logs and hooks inbox are deleted.
 6. **No auto-delete by age.** Bulk cleanup ("remove merged tasks") only ever selects
-   tasks that are clean, not running, and whose branch is merged — and shows the list
-   for confirmation.
+   tasks that are clean, whose agent isn't busy, and whose branch is merged — and shows
+   the list for confirmation. An idle agent doesn't hold a task back; it's stopped as
+   part of the removal. When nothing qualifies, it says why each merged task was left out.
 
 Ignored files (`node_modules`, build output, a copied `.env`) are deleted with the
 worktree; that's expected and is what `git worktree remove` does without `--force`.

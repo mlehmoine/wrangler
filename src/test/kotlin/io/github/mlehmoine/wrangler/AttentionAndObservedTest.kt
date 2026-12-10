@@ -107,6 +107,21 @@ class AttentionAndObservedTest {
         assertFalse(CleanupFlow.eligible(null, true))
     }
 
+    @Test fun cleanupSaysWhyAMergedTaskWasLeftOut() {
+        assertEquals("busy", CleanupFlow.skipReason("t", TaskRemover.Check.Clean(true, null), "busy"))
+        assertEquals("busy", CleanupFlow.skipReason("t", TaskRemover.Check.Dirty(emptyList()), "busy"))
+        assertEquals("'t' has uncommitted changes.", CleanupFlow.skipReason("t", TaskRemover.Check.Dirty(emptyList()), null))
+        assertEquals("The worktree folder of 't' is missing.", CleanupFlow.skipReason("t", TaskRemover.Check.Missing, null))
+        assertNull(CleanupFlow.skipReason("t", null, null))
+    }
+
+    @Test fun idleAgentIsNotBusy() {
+        assertFalse(SessionState.Idle.busy)
+        assertTrue(SessionState.Working.busy)
+        assertTrue(SessionState.AwaitingPermission.busy)
+        assertTrue(SessionState.Starting.busy)
+    }
+
     // ---- M4: observed mode ----
 
     @Test fun hooksKeepYourSettings() {
