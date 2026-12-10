@@ -135,15 +135,26 @@ class Take(private val w: Wrangler, private val demo: Path) {
         11 to ("Merge and clean up" to {
             w.waitUntil("#1 to finish", 10.minutes) { finished(1) }
             val branch = w.branch("1")
+            // Clean Up Merged skips a branch nobody committed on: it's a task that never started, not finished work.
+            check(git("rev-list", "--count", "main..$branch").trim() != "0") {
+                "#1's branch has no commits of its own, so Clean Up Merged won't offer it. If main already has #1's " +
+                    "fix (a previous take's merge), reset the demo repository: git reset --hard origin/main"
+            }
             log("Merging $branch into main (off camera)")
             git("merge", "--no-edit", branch)
-            // Clean Up Merged skips tasks whose agent is alive, and an Idle agent is.
+            // Before #16 was fixed, Clean Up Merged skipped tasks whose agent was alive, Idle included.
             if (w.agentRunning("1")) {
                 w.taskAction("1", "Wrangler.StopAgent")
                 w.waitUntil("#1's agent to stop", 1.minutes, every = 1.seconds) { !w.agentRunning("1") }
             }
             w.toolbarAction("Wrangler.CleanupMerged")
-            w.waitUntil("the clean-up dialog", 1.minutes, every = 1.seconds) { w.robot.exists(DELETE_BRANCHES) }
+            w.waitUntil("the clean-up dialog", 1.minutes, every = 1.seconds) {
+                if (w.robot.exists(NOTHING_TO_CLEAN)) {
+                    w.robot.component("//div[@class='JButton' and @visible_text='OK']").press()
+                    error("Clean Up Merged found nothing to clean up (see its rules in the message); dismissed it")
+                }
+                w.robot.exists(DELETE_BRANCHES)
+            }
             w.robot.component(DELETE_BRANCHES).runJs("if (!component.isSelected()) component.doClick()", runInEdt = true)
             hold(4.seconds, still = "S9 clean up")
             w.robot.component("//div[@class='JButton' and @visible_text='Remove']").press()
@@ -156,10 +167,11 @@ class Take(private val w: Wrangler, private val demo: Path) {
         }),
     )
 
-    private fun git(vararg args: String) {
+    private fun git(vararg args: String): String {
         val p = ProcessBuilder("git", *args).directory(demo.toFile()).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
         check(p.waitFor() == 0) { "git ${args.joinToString(" ")} failed:\n$out" }
+        return out
     }
 
     fun run(from: Int = 1, to: Int = scenes.keys.max()) {
@@ -172,6 +184,7 @@ class Take(private val w: Wrangler, private val demo: Path) {
     }
 
     companion object {
+        const val NOTHING_TO_CLEAN = "//div[contains(@visible_text,'No task is ready to clean up')]"
         const val DELETE_BRANCHES = "//div[starts-with(@visible_text,'Also delete their branches')]"
     }
 }

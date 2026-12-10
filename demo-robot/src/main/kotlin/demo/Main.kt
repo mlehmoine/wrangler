@@ -5,6 +5,7 @@ import java.net.Socket
 import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.system.exitProcess
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 private const val USAGE = """
@@ -18,6 +19,7 @@ usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
   status            each task's status
   transcript <task> a task's chat transcript (task: issue number or name)
   files <path>...   show the demo repository's files side by side (tests the layout)
+  reset             after a take: remove every task, then reset main to origin/main (asks first)
   remove <task>...  remove tasks, answering the dialogs (discards uncommitted work, deletes branches)
   probe             test every chat operation on a throwaway task (costs one tiny agent turn)
   tidy              expire notifications older than 8 s
@@ -68,6 +70,24 @@ fun main(args: Array<String>) {
             "transcript" -> w.transcript(args[1]).forEach(::println)
             "files" -> w.sideBySide(*args.drop(1).map { Wrangler.File(demo.resolve(it)) }.toTypedArray())
             "remove" -> args.drop(1).forEach(w::removeTask)
+            "reset" -> {
+                val tasks = w.statuses().keys
+                println("This removes every Wrangler task (${tasks.joinToString().ifEmpty { "none" }}), discarding their")
+                println("uncommitted work and deleting their branches, and resets $demo's main to origin/main.")
+                print("Type yes to go on: ")
+                if (readlnOrNull()?.trim() != "yes") exitProcess(1)
+                for (task in tasks) {
+                    if (w.agentRunning(task)) {
+                        w.taskAction(task, "Wrangler.StopAgent")
+                        w.waitUntil("$task's agent to stop", 1.minutes, every = 1.seconds) { !w.agentRunning(task) }
+                    }
+                    w.removeTask(task)
+                    log("removed $task")
+                }
+                check(git(demo, "branch", "--show-current").trim() == "main") { "$demo isn't on main: check it out first" }
+                println(git(demo, "reset", "--hard", "origin/main").trim())
+                check(w, demo)
+            }
             "probe" -> {
                 // Exercises every chat operation the take uses, on a throwaway task with a tiny prompt.
                 startClock()
@@ -137,6 +157,9 @@ private fun check(w: Wrangler, demo: Path): Boolean {
     }
     val dirty = git(demo, "status", "--porcelain")
     if (dirty.isNotBlank()) problems += "the demo repository's main checkout has changes:\n$dirty"
+    val ahead = git(demo, "rev-list", "--count", "origin/main..main").trim()
+    if (ahead != "0") problems += "the demo repository's main has $ahead commit(s) not on origin/main (a previous take's " +
+        "merge?): agents would find their issues already fixed. Run git reset --hard origin/main there"
     val branches = git(demo, "branch", "--list", "wrangler-demo-*").trim()
     if (branches.isNotEmpty()) problems += "leftover branches: ${branches.lines().joinToString { it.trim() }}"
     val busy = (8081..8090).filter { port -> runCatching { Socket("127.0.0.1", port).close() }.isSuccess }

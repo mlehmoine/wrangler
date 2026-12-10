@@ -75,12 +75,23 @@ The agents are as unpredictable as ever. The driver waits for each state rather 
 
 ## Afterwards
 
+Reset before the next take:
+
 ```
-./gradlew -p demo-robot -q run --args="remove 2 3 4 5 6"    # discards uncommitted work, deletes the branches
+./gradlew -p demo-robot -q run --args=reset
 ```
 
-Then, in the demo repository, `git reset --hard origin/main` (scene 11 merged #1 into `main` locally) and reopen any
-closed issues.
+It asks first, then:
+- stops any agent still working
+- removes every task, discarding uncommitted work and deleting the branches
+- resets the demo repository's `main` to `origin/main`
+- runs `check`
+
+The reset matters: scene 11 merges #1's fix into `main` locally. If that merge stays, the next take's #1 finds its issue
+already fixed and commits nothing, and Clean Up Merged then has nothing to offer. `check` refuses to start a take
+in that state.
+
+Reopen any issues the agents closed (they shouldn't: nothing is pushed).
 
 ## Other commands
 
