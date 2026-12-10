@@ -157,7 +157,7 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
             val s = reducer.apply(e)
             // Claude Code sends an empty update for a running command every 30 seconds: that's not progress, and
             // counting it would keep a hung command from ever looking stalled.
-            val progress = e !is AgentEvent.ToolCallUpdated || s != before
+            val progress = e !is AgentEvent.ToolCallUpdated || toolProgress(before, s, e.id)
             // Remember what the agent offers before the chat shows it: whoever sees the new state finds it in settings.
             val settings = io.github.mlehmoine.wrangler.settings.WranglerSettings.getInstance()
             val agent = s.agentId
@@ -733,7 +733,21 @@ class SessionManager internal constructor(private val ctx: RepoContext) {
          * that doesn't report them.
          */
         private val REPORT_WAIT = 1.seconds
-        private const val STALL_CHECK_MS = 30_000L
+        /** Often enough that Stalled shows within seconds of the setting's threshold; a check only loops over the open chats. */
+        private const val STALL_CHECK_MS = 5_000L
+
+        /**
+         * Whether a tool update changed what the user sees of tool call [id]: a new card, new output text, a new
+         * title or diffs, or the call finishing. Going from pending to in progress, or from no output to empty
+         * output, is how Claude Code's first keep-alive for a quiet command looks: that isn't progress.
+         */
+        internal fun toolProgress(before: ChatState, after: ChatState, id: String): Boolean {
+            fun card(s: ChatState) = s.items.lastOrNull { it is ChatItem.ToolCard && it.id == id } as ChatItem.ToolCard?
+            val old = card(before) ?: return card(after) != null
+            val new = card(after) ?: return false
+            return new.output.orEmpty() != old.output.orEmpty() || new.title != old.title || new.diffs != old.diffs ||
+                (new.status.finished && !old.status.finished)
+        }
 
         internal fun planProgress(plan: List<PlanItem>): PlanProgress? {
             if (plan.isEmpty()) return null

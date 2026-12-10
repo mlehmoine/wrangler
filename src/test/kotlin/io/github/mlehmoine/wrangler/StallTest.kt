@@ -60,4 +60,20 @@ class StallTest : BasePlatformTestCase() {
         chat.accept(AgentEvent.ToolCallUpdated("tool1", output = "building…"))
         assertTrue(chat.lastEventAt > started)
     }
+
+    /** #18: the first keep-alive moves the card from pending to in progress with empty output; that's not progress either. */
+    fun testFirstKeepAliveIsNotProgress() {
+        val chat = sessions.chat(task.id)
+        chat.accept(AgentEvent.SessionStarted("s1", "fake"))
+        chat.accept(AgentEvent.TurnStarted())
+        chat.accept(AgentEvent.ToolCallStarted("tool1", "execute", "scripts/quiet.sh"))
+        val started = chat.lastEventAt
+        Thread.sleep(5)
+        chat.accept(AgentEvent.ToolCallUpdated("tool1", status = ToolStatus.IN_PROGRESS, output = ""))
+        assertEquals(started, chat.lastEventAt)
+
+        sessions.checkStalls(started + 60_000, minutes = 1)
+        assertTrue(chat.stalled)
+    }
+
 }
