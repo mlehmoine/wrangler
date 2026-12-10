@@ -1,0 +1,32 @@
+From the plugin repository (~/projects/fart), on the mlehmoine/demo-robot branch, which you're already on. The sandbox IDE is no longer running (it stopped when the previous session ended), so the first step is to start it again.
+
+1. Start the sandbox IDE in its own terminal and leave it running:
+./gradlew runIdeForUiTests
+It remembers the setup from last time (demo project open, Wrangler showing, Stalled after = 1). If the project doesn't open, run ./gradlew -p demo-robot -q run --args=setup.
+
+2. First time only:
+- By hand in the sandbox:
+  - set the theme and font
+  - sign in to your JetBrains account (Help → Register…)
+  - start one task with Agent: Claude Code, Allow its setup script, then remove it and Allow teardown
+- Test it with the robot:
+./gradlew -p demo-robot -q run --args=probe
+  This runs a throwaway task through every step, which costs one tiny agent turn. It should end with ✓ Probe passed.
+
+3. Check you're ready:
+./gradlew -p demo-robot -q run --args=check
+It lists anything in the way: leftover tasks, worktrees or branches from your earlier run, busy ports, or wrangler-demo changes. Last time it found the six worktrees from your previous run (#1–#6). Remove those tasks in your normal IDE first, then close wrangler-demo there.
+
+4. Run the take:
+./gradlew -p demo-robot -q run --args=take
+It runs the check again, then waits. Start your screen recorder, then press Enter. From then on it prints timestamps, with a 📷 line at each still.
+
+If a scene goes wrong, stop it with Ctrl+C and pick up from there:
+- --args="take 7" runs from scene 7 to the end
+- --args="take 7 9" runs scenes 7 to 9
+- --args="scene 8" runs only scene 8
+- --args=scenes lists the scenes
+
+Afterwards:
+- remove the tasks: --args="remove 2 3 4 5 6"
+- reset the demo repository: git reset --hard origin/main in wrangler-demo
