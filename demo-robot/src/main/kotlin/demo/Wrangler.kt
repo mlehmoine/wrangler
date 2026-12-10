@@ -108,6 +108,8 @@ class Wrangler(val robot: RemoteRobot) {
      * Run Project Script? dialog appears, presses Allow.
      */
     fun newTask(taskText: String, hold: Duration = 3.seconds) {
+        // The button is in the Wrangler tool window, which may be hidden behind another one.
+        if (!robot.exists(NEW_TASK_BUTTON)) showToolWindow("Wrangler")
         robot.component(NEW_TASK_BUTTON).press()
         robot.component(TASK_FIELD).typeText(taskText)
         Thread.sleep(hold.inWholeMilliseconds)
