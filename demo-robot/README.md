@@ -104,6 +104,7 @@ Reopen any issues the agents closed (they shouldn't: nothing is pushed).
 | `scrollto <task> [label]` | scroll a chat so its last card naming `label` (default `scripts/smoke.sh`) is at the top |
 | `width [fraction]` | the Wrangler tool window's width, or set it (`0.22` = 22% of the window) |
 | `texts` | every visible text in the IDE |
+| `js <file.js>` | run a script's body in the IDE, with the driver's helpers, and print what it returns |
 
 `http://127.0.0.1:8580` in a browser shows the IDE's live component tree, for finding XPaths.
 

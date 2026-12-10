@@ -28,6 +28,7 @@ usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
   chat <task>       open a task's chat (the transcript reader sees only the chat on screen)
   scrollto <task> [label]  scroll a chat so the last card naming label (default scripts/smoke.sh) is at its top
   width [fraction]  the Wrangler tool window's width, or set it (0.22 = 22% of the window; 600 = pixels)
+  js <file.js>      run a script's body (with the driver's helpers) in the IDE and print what it returns
   texts             every visible text in the IDE
   shot <file.png>   the sandbox IDE's window as drawn, at half size
 
@@ -137,6 +138,7 @@ fun main(args: Array<String>) {
                 }
                 w.removeTask("stall-probe")
             }
+            "js" -> println(w.text(java.nio.file.Files.readString(Path.of(args[1]))))
             "texts" -> robot.visibleTexts().forEach(::println)
             "shot" -> w.windowShot(Path.of(args.getOrElse(1) { "robot.png" }))
             else -> {

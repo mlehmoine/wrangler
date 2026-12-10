@@ -247,27 +247,34 @@ class Wrangler(val robot: RemoteRobot) {
     )
 
     /**
-     * Scrolls the chat until the [last] (or first) transcript card whose name contains [label] sits [top] pixels below
-     * the transcript's top. The transcript is a lazy list, so a card off screen isn't in the accessibility tree at all:
-     * it scrolls up looking for it, then nudges it into place. Returns false if the card never turned up.
+     * Scrolls the chat so the [last] (or first) transcript card whose name contains [label] sits [top] pixels below
+     * the transcript's top, or as near as it goes: a card near the end of the chat can't scroll higher than the end
+     * allows. Returns false if the card isn't on screen afterwards. The transcript is a lazy list, so a card far off
+     * screen may be missing from the accessibility tree: then it scrolls up looking for it.
      */
     fun scrollChatTo(ref: String, label: String, last: Boolean = true, top: Int = 12): Boolean {
+        var previous: Int? = null
+        var stuck = 0
         repeat(60) {
-            // The card's offset from the transcript's top, or 'none' while it's off screen.
-            val y = text(
+            // "<card's offset from the transcript's top> <transcript height>", or "none <height>" while it's missing.
+            val (y, height) = text(
                 """
                 var panel = one(chatRoot(${jsString(ref)}), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
                 var hits = accessible(${jsString(ref)}).filter(function (n) {
                     return n.name.indexOf(${jsString(label)}) >= 0 && n.ac.getAccessibleAction() != null && n.ac.getAccessibleComponent() != null
                 })
-                if (hits.length == 0) return 'none'
+                if (hits.length == 0) return 'none ' + panel.getHeight()
                 var hit = hits[${if (last) "hits.length - 1" else "0"}]
-                return Math.round(hit.ac.getAccessibleComponent().getLocationOnScreen().y - panel.getLocationOnScreen().y)
+                return Math.round(hit.ac.getAccessibleComponent().getLocationOnScreen().y - panel.getLocationOnScreen().y) + ' ' + panel.getHeight()
                 """.trimIndent(),
-            ).trim()
+            ).trim().split(" ")
             val offset = y.toDoubleOrNull()?.toInt()
+            val visible = offset != null && offset in 0 until (height.toDoubleOrNull()?.toInt() ?: 0) - 30
+            // Scrolling no longer moves it: it's as high (or low) as the chat goes.
+            if (offset != null && offset == previous) { if (++stuck >= 2) return visible } else stuck = 0
+            previous = offset
             val notches = when {
-                offset == null -> -3                   // not composed yet: it's above, since the chat sticks to its end
+                offset == null -> -3                   // missing: it's above, since the chat sticks to its end
                 offset in top - 15..top + 15 -> return true
                 offset > top -> ((offset - top) / 60).coerceIn(1, 5)
                 else -> -((top - offset) / 60).coerceIn(1, 5)
