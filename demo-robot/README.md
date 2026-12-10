@@ -59,7 +59,7 @@ It's a separate Gradle build. The plugin's build never sees its dependencies, an
 ## A take
 
 ```
-./gradlew -p demo-robot -q run --args=check     # what isn't ready (leftover tasks, worktrees, branches, ports)
+./gradlew -p demo-robot -q run --args=check     # what isn't ready (leftover tasks, worktrees, local or GitHub branches, ports)
 ./gradlew -p demo-robot -q run --args=take      # waits for Enter: start recording first
 ```
 
@@ -83,8 +83,10 @@ Reset before the next take:
 
 It asks first, then:
 - stops any agent still working
-- removes every task, discarding uncommitted work and deleting the branches
+- removes every task, discarding uncommitted work
 - resets the demo repository's `main` to `origin/main`
+- deletes every branch but `main`, both local and on GitHub (agents sometimes push theirs). A branch left on
+  GitHub makes New Task warn that the branch already exists, which spoils the S2 still
 - runs `check`
 
 The reset matters: scene 11 merges #1's fix into `main` locally. If that merge stays, the next take's #1 finds its issue

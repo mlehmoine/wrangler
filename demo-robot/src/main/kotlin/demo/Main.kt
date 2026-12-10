@@ -79,8 +79,11 @@ fun main(args: Array<String>) {
             "remove" -> args.drop(1).forEach(w::removeTask)
             "reset" -> {
                 val tasks = w.statuses().keys
+                val remote = remoteBranches(demo) ?: error("couldn't list origin's branches: offline, or not signed in?")
                 println("This removes every Wrangler task (${tasks.joinToString().ifEmpty { "none" }}), discarding their")
-                println("uncommitted work and deleting their branches, and resets $demo's main to origin/main.")
+                println("uncommitted work, and resets $demo's main to origin/main. It deletes every branch but main:")
+                println("  local: ${localBranches(demo).joinToString().ifEmpty { "none" }} (and those of the tasks above)")
+                println("  on origin (GitHub): ${remote.joinToString().ifEmpty { "none" }}")
                 print("Type yes to go on: ")
                 if (readlnOrNull()?.trim() != "yes") exitProcess(1)
                 for (task in tasks) {
@@ -93,6 +96,11 @@ fun main(args: Array<String>) {
                 }
                 check(git(demo, "branch", "--show-current").trim() == "main") { "$demo isn't on main: check it out first" }
                 println(git(demo, "reset", "--hard", "origin/main").trim())
+                // Removing a task doesn't always delete its branch, and agents sometimes push theirs.
+                git(demo, "worktree", "prune")
+                for (b in localBranches(demo)) println(git(demo, "branch", "-D", b).trim())
+                for (b in remote) println(git(demo, "push", "origin", "--delete", b).trim())
+                git(demo, "fetch", "--prune", "origin")
                 check(w, demo)
             }
             "probe" -> {
@@ -171,14 +179,30 @@ private fun check(w: Wrangler, demo: Path): Boolean {
     val ahead = git(demo, "rev-list", "--count", "origin/main..main").trim()
     if (ahead != "0") problems += "the demo repository's main has $ahead commit(s) not on origin/main (a previous take's " +
         "merge?): agents would find their issues already fixed. Run git reset --hard origin/main there"
-    val branches = git(demo, "branch", "--list", "wrangler-demo-*").trim()
-    if (branches.isNotEmpty()) problems += "leftover branches: ${branches.lines().joinToString { it.trim() }}"
+    val local = localBranches(demo)
+    if (local.isNotEmpty()) problems += "leftover local branches (run reset): ${local.joinToString()}"
+    val remote = remoteBranches(demo)
+    if (remote == null) problems += "couldn't list origin's branches (offline, or gh/git not signed in?)"
+    else if (remote.isNotEmpty()) problems += "leftover branches on origin (run reset): ${remote.joinToString()}. " +
+        "New Task warns that the branch already exists"
     val busy = (8081..8090).filter { port -> runCatching { Socket("127.0.0.1", port).close() }.isSuccess }
     if (busy.isNotEmpty()) problems += "ports in use (a task's server is still running?): $busy"
 
     if (problems.isEmpty()) println("✓ Ready for a take.")
     else problems.forEach { println("✗ $it") }
     return problems.isEmpty()
+}
+
+/** The demo repository's local branches other than main. */
+private fun localBranches(demo: Path): List<String> =
+    git(demo, "for-each-ref", "--format=%(refname:short)", "refs/heads").lines().map { it.trim() }.filter { it.isNotEmpty() && it != "main" }
+
+/** origin's branches other than main, as GitHub has them now; null if it can't be reached. */
+private fun remoteBranches(demo: Path): List<String>? {
+    val p = ProcessBuilder("git", "ls-remote", "--heads", "origin").directory(demo.toFile()).redirectErrorStream(true).start()
+    val out = p.inputStream.bufferedReader().readText()
+    if (p.waitFor() != 0) return null
+    return out.lines().mapNotNull { it.substringAfter("refs/heads/", "").ifEmpty { null } }.filter { it != "main" }
 }
 
 private fun git(dir: Path, vararg args: String): String {
