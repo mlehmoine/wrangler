@@ -22,6 +22,7 @@ usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
   probe             test every chat operation on a throwaway task (costs one tiny agent turn)
   tidy              expire notifications older than 8 s
   agent <task>...   whether each task's agent process is alive
+  chat <task>       open a task's chat (the transcript reader sees only the chat on screen)
   texts             every visible text in the IDE
   shot <file.png>   the sandbox IDE's window as drawn, at half size
 
@@ -88,6 +89,25 @@ fun main(args: Array<String>) {
                 println("notifications after: ${w.text("return com.intellij.notification.NotificationsManager.getNotificationsManager().getNotificationsOfType(com.intellij.notification.Notification, project).length")}")
             }
             "agent" -> args.drop(1).forEach { println("#$it agent running: ${w.agentRunning(it)}") }
+            "chat" -> w.openChat(args[1])
+            "stallprobe" -> {
+                // Runs the quiet script on a throwaway task and shows whether Wrangler counts its heartbeats as progress.
+                startClock()
+                w.newTask("stall-probe", hold = 1.seconds)
+                w.waitForSetup("stall-probe")
+                w.setMode("stall-probe", "Accept edits")
+                w.send("stall-probe", "Run `scripts/integration-tests.sh` in the foreground and wait for it. Do nothing else.")
+                var seenWorking = false
+                while (true) {
+                    val st = w.status("stall-probe")
+                    val age = w.text("var c = cls('agents.SessionManager').getField('Companion').get(null).getInstance(project).existingChat(need('stall-probe').getId()); return c == null ? '-' : Math.round((java.lang.System.currentTimeMillis() - c.getLastEventAt()) / 1000)")
+                    log("status=$st, seconds since progress=$age")
+                    if (st == "WORKING" || st == "STALLED") seenWorking = true
+                    if (seenWorking && st != "WORKING" && st != "STALLED") break
+                    Thread.sleep(2000)
+                }
+                w.removeTask("stall-probe")
+            }
             "texts" -> robot.visibleTexts().forEach(::println)
             "shot" -> w.windowShot(Path.of(args.getOrElse(1) { "robot.png" }))
             else -> {
