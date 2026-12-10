@@ -266,9 +266,9 @@ class Wrangler(val robot: RemoteRobot) {
      *
      * The transcript is a lazy list: only cards on screen are in the accessibility tree, and their order there isn't
      * reliably the order on screen. So it starts from the end, scrolls up until a card turns up, and always takes the
-     * lowest one on screen, which is the newest.
+     * lowest one on screen, which is the newest (or with [oldest], the highest: the first of a run of cards).
      */
-    fun scrollChatTo(ref: String, label: String, expand: Boolean = false, top: Int = 12): Boolean {
+    fun scrollChatTo(ref: String, label: String, expand: Boolean = false, top: Int = 12, oldest: Boolean = false): Boolean {
         repeat(8) { wheel(ref, 25) }
         Thread.sleep(500)
         var expanded = !expand
@@ -279,7 +279,7 @@ class Wrangler(val robot: RemoteRobot) {
             val parts = text(
                 """
                 var panel = one(chatRoot(${jsString(ref)}), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
-                var hit = lowestCard(${jsString(ref)}, ${jsString(label)})
+                var hit = lowestCard(${jsString(ref)}, ${jsString(label)}, $oldest)
                 if (hit == null) return 'none ' + panel.getHeight()
                 return Math.round(hit.ac.getAccessibleComponent().getLocationOnScreen().y - panel.getLocationOnScreen().y) +
                     ' ' + panel.getHeight() + ' ' + (hit.name.indexOf('▾') >= 0)
@@ -289,7 +289,7 @@ class Wrangler(val robot: RemoteRobot) {
             val height = parts[1].toDoubleOrNull()?.toInt() ?: 0
             if (offset != null && !expanded) {
                 if (parts.getOrNull(2) != "true") {
-                    run("var hit = lowestCard(${jsString(ref)}, ${jsString(label)}); if (hit != null) hit.ac.getAccessibleAction().doAccessibleAction(0)")
+                    run("var hit = lowestCard(${jsString(ref)}, ${jsString(label)}, $oldest); if (hit != null) hit.ac.getAccessibleAction().doAccessibleAction(0)")
                     Thread.sleep(800)
                 }
                 expanded = true
@@ -311,6 +311,18 @@ class Wrangler(val robot: RemoteRobot) {
         }
         return false
     }
+
+    /** Expands (or collapses) every card on screen whose name contains [label]; returns how many it pressed. */
+    fun setCardsExpanded(ref: String, label: String, expanded: Boolean): Int = text(
+        """
+        var hits = accessible(${jsString(ref)}).filter(function (n) {
+            return n.name.indexOf(${jsString(label)}) >= 0 && n.ac.getAccessibleAction() != null &&
+                n.name.indexOf(${jsString(if (expanded) "▸" else "▾")}) >= 0
+        })
+        for (var i = 0; i < hits.length; i++) hits[i].ac.getAccessibleAction().doAccessibleAction(0)
+        return hits.length
+        """.trimIndent(),
+    ).trim().toDouble().toInt()
 
     /** Turns the mouse wheel over the chat's transcript, without moving the pointer: positive scrolls down. */
     private fun wheel(ref: String, notches: Int) = run(
@@ -498,7 +510,7 @@ class Wrangler(val robot: RemoteRobot) {
                 })(panel.getAccessibleContext())
                 return out
             }
-            function lowestCard(ref, label) {
+            function lowestCard(ref, label, highest) {
                 var panel = one(chatRoot(ref), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
                 var top = panel.getLocationOnScreen().y, bottom = top + panel.getHeight(), best = null, bestY = -1
                 var hits = accessible(ref)
@@ -506,7 +518,7 @@ class Wrangler(val robot: RemoteRobot) {
                     var n = hits[i], comp = n.ac.getAccessibleComponent()
                     if (n.name.indexOf(label) < 0 || n.ac.getAccessibleAction() == null || comp == null) continue
                     var y = comp.getLocationOnScreen().y
-                    if (y >= top - 400 && y < bottom && y > bestY) { best = n; bestY = y }
+                    if (y >= top - 400 && y < bottom && (best == null || (highest ? y < bestY : y > bestY))) { best = n; bestY = y }
                 }
                 return best
             }

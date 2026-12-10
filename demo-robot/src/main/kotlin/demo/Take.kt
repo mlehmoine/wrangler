@@ -74,7 +74,23 @@ class Take(private val w: Wrangler, private val demo: Path) {
                     "`Quantity`, one to study the routes and tests. Then implement, add tests, smoke-test " +
                     "`/recipes/3/shopping-list`, and commit.",
             )
-            w.waitUntil("#5's sub-agents to start", 3.minutes) { w.transcript("5").any { it.contains("Agent", ignoreCase = true) } }
+            w.waitUntil("#5's two sub-agents to start", 3.minutes) { w.transcript("5").count { it.contains(", Sub-agent, ") } >= 2 }
+            // The still is the sub-agents' own tool calls, which show inside their cards: open those, and fold the
+            // setup card's Gradle log, which otherwise fills half the chat.
+            w.setCardsExpanded("5", ", Setup, ", expanded = false)
+            val subagentCalls = Regex("^[✓○✗], (Read|Run|Search|Grep|Glob|Find|List)\\b")
+            log("… waiting for #5's sub-agents to make a few tool calls")
+            val deadline = kotlin.time.TimeSource.Monotonic.markNow() + 2.minutes
+            while (true) {
+                val calls = runCatching {
+                    w.setCardsExpanded("5", ", Sub-agent, ", expanded = true)
+                    w.transcript("5").dropWhile { !it.contains(", Sub-agent, ") }.count { subagentCalls.containsMatchIn(it) }
+                }.getOrDefault(0)
+                if (calls >= 5) break
+                if (deadline.hasPassedNow()) { log("⚠ #5's sub-agents made only $calls tool calls; taking the still anyway"); break }
+                w.pause(2.seconds)
+            }
+            w.scrollChatTo("5", ", Sub-agent, ", oldest = true)
             hold(10.seconds, still = "S6 sub-agents")
         }),
         5 to ("A task that needs you (#3)" to {
