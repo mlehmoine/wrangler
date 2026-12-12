@@ -1,12 +1,19 @@
 # Publishes a release when a tag v<version> is pushed: tests and signs the plugin, uploads it to the
 # JetBrains Marketplace, then creates a GitHub release with the signed zip and the changelog section.
 # Needs the repository secrets CERTIFICATE_CHAIN, PRIVATE_KEY and PRIVATE_KEY_PASSWORD; without
-# PUBLISH_TOKEN the Marketplace upload is skipped (see README, Releasing).
+# PUBLISH_TOKEN the Marketplace upload is skipped (see README, Releasing). bump-version.yml also calls it, with the
+# tag it just pushed.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_call:
+    inputs:
+      tag:
+        description: The tag to release, such as v0.2.0
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -17,9 +24,12 @@ jobs:
     env:
       # Secrets can't appear in a step's `if`; this exposes only whether the token is set.
       HAS_PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN != '' }}
+      # The pushed tag, or the one bump-version.yml passes in (its own ref is main).
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false   # Gradle runs downloaded plugins; don't leave the token in .git/config
       - uses: actions/setup-java@v6
         with:
@@ -29,8 +39,8 @@ jobs:
       - name: Tag matches pluginVersion
         run: |
           version=$(grep '^pluginVersion=' gradle.properties | cut -d= -f2)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME doesn't match pluginVersion=$version in gradle.properties"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG doesn't match pluginVersion=$version in gradle.properties"
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -70,5 +80,5 @@ jobs:
         run: |
           prerelease=""
           case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" build/distributions/*-signed.zip \
+          gh release create "$TAG" build/distributions/*-signed.zip \
             --title "Wrangler $VERSION" --notes-file release-notes.md $prerelease
