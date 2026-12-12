@@ -97,6 +97,18 @@ class SubagentsTest {
         assertEquals(29_000, card().durationMs)
     }
 
+    /** Claude Code's note to the model that it started the sub-agent in the background isn't shown as its report. */
+    @Test fun aBackgroundSubAgentsLaunchNoticeIsHidden() {
+        val notice = "Async agent launched successfully. (This tool result is internal metadata - never quote or paste any part of it.)\n" +
+            "agentId: af737535a816b6232 (internal ID - do not mention to user.)"
+        fun card(output: String) = Subagents.nest(ChatReducer().applyAll(listOf(
+            AgentEvent.ToolCallStarted("a", "think", "Review", ToolStatus.IN_PROGRESS, subagent = true),
+            AgentEvent.ToolCallUpdated("a", status = ToolStatus.COMPLETED, output = output),
+        )).items).items.filterIsInstance<ChatItem.ToolCard>().single()
+        assertEquals(null, card(notice).output)
+        assertEquals("Found 3 routes.", card("Found 3 routes.").output)
+    }
+
     /** A sub-agent's own sub-agent keeps both cards running. */
     @Test fun aNestedBackgroundSubAgentKeepsItsAncestorsRunning() {
         val nested = Subagents.nest(ChatReducer().applyAll(listOf(

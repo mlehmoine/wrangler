@@ -274,9 +274,10 @@ object Subagents {
             false
         }
         val settled = HashMap<String, ChatItem.ToolCard>()
-        fun settle(card: ChatItem.ToolCard, inProgress: Set<String> = emptySet()): ChatItem.ToolCard {
-            if (!card.subagent || card.id in inProgress) return card
-            settled[card.id]?.let { return it }
+        fun settle(original: ChatItem.ToolCard, inProgress: Set<String> = emptySet()): ChatItem.ToolCard {
+            if (!original.subagent || original.id in inProgress) return original
+            settled[original.id]?.let { return it }
+            val card = if (isLaunchNotice(original.output)) original.copy(output = null) else original
             val calls = raw[card.id].orEmpty().map { settle(it, inProgress + card.id) }
             val result = when {
                 !card.status.finished -> card
@@ -288,6 +289,12 @@ object Subagents {
         fun settleItem(item: ChatItem) = if (item is ChatItem.ToolCard) settle(item) else item
         return Nested(top.map(::settleItem), raw.mapValuesTo(LinkedHashMap()) { (_, calls) -> calls.map(::settle) })
     }
+
+    /**
+     * Claude Code's result for an Agent call it runs in the background: a note to the model (with the sub-agent's
+     * internal id), not the sub-agent's report, so its card doesn't show it.
+     */
+    fun isLaunchNotice(output: String?): Boolean = output?.trimStart()?.startsWith("Async agent launched successfully") == true
 
     /**
      * The sub-agents still at work: their Agent card hasn't finished, or one of their calls hasn't (a sub-agent in
