@@ -163,8 +163,12 @@ class Take(private val w: Wrangler, private val demo: Path) {
                 w.pause(3.seconds)
             }
             if (w.status("3") == "NEEDS_YOU") log("#3 still needs attention: check its chat")
-            w.taskAction("1", "Wrangler.ShowChanges")
+            w.hideToolWindow("Version Control") // a Git log left open would squeeze the diff
+            val panelWidth = w.wranglerWidth()
+            w.setWranglerWidth(0.22) // room for the diff's two sides
+            w.taskAction("1", "Wrangler.ShowBranchChanges")
             hold(6.seconds, still = "S4a changes")
+            w.setWranglerWidth(panelWidth.toDouble())
             w.taskAction("1", "Wrangler.ShowBranchHistory")
             hold(5.seconds, still = "S4b branch history")
         }),

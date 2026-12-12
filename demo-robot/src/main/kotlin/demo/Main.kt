@@ -25,6 +25,7 @@ usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
   tidy              expire notifications older than 8 s
   agent <task>...   whether each task's agent process is alive
   subagents <task>  how many tool calls each of the task's sub-agents has made
+  action <task> <id>  run a Wrangler action on a task, e.g. Wrangler.ShowBranchChanges
   mode <task>       the chat's permission mode
   chat <task>       open a task's chat (the transcript reader sees only the chat on screen)
   scrollto <task> [label]  expand a chat's newest card naming label (default: the smoke test) and scroll it to the top
@@ -78,6 +79,7 @@ fun main(args: Array<String>) {
             "transcript" -> w.transcript(args[1]).forEach(::println)
             "files" -> w.sideBySide(*args.drop(1).map { Wrangler.File(demo.resolve(it)) }.toTypedArray())
             "remove" -> args.drop(1).forEach(w::removeTask)
+            "action" -> w.taskAction(args[1], args[2])
             "reset" -> {
                 val tasks = w.statuses().keys
                 val remote = remoteBranches(demo) ?: error("couldn't list origin's branches: offline, or not signed in?")
