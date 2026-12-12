@@ -310,6 +310,14 @@ Plugin Verifier (`.github/workflows/build.yml`).
 
 **Each release**
 
+The quick way: in the repository's **Actions** tab, pick **Bump version**, then **Run workflow** on `main`.
+Choose **patch**, **minor** or **major**, or type an exact version such as `0.3.0-beta.1`. It sets
+`pluginVersion`, moves `CHANGELOG.md`'s Unreleased section under the new version, commits that to `main`,
+tags it, and runs the release below. It stops first if the Unreleased section is empty or the tag already
+exists. From a terminal: `gh workflow run bump-version.yml -f bump=minor`.
+
+By hand:
+
 1. Set `pluginVersion` in `gradle.properties`, for example `0.2.0`. A version with a suffix, such as
    `0.2.0-beta.1`, goes to the Marketplace's `beta` channel and becomes a GitHub pre-release.
 2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.2.0]` and add a new empty `## [Unreleased]`

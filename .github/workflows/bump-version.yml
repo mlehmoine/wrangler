@@ -1,0 +1,104 @@
+# Run by hand (Actions → Bump version → Run workflow) to release the next version: sets pluginVersion in
+# gradle.properties, moves CHANGELOG.md's Unreleased section under the new version, commits that to main,
+# tags it v<version>, then runs release.yml for the tag.
+#
+# release.yml is called here rather than left to the tag push, because a tag pushed with the workflow's own
+# token doesn't start other workflows.
+name: Bump version
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to bump
+        type: choice
+        options: [patch, minor, major]
+        default: minor
+      version:
+        description: Or an exact version, such as 0.3.0-beta.1 (overrides the bump)
+        type: string
+        required: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow on main, not ${{ github.ref_name }}"
+          exit 1
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0   # all tags, to refuse a version that's already tagged
+      - name: Work out the version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          EXACT: ${{ inputs.version }}
+        run: |
+          current=$(grep '^pluginVersion=' gradle.properties | cut -d= -f2)
+          if [ -n "$EXACT" ]; then
+            next="${EXACT#v}"
+          else
+            IFS=. read -r major minor patch <<< "${current%%-*}"
+            case "$BUMP" in
+              major) next="$((major + 1)).0.0" ;;
+              minor) next="$major.$((minor + 1)).0" ;;
+              patch) next="$major.$minor.$((patch + 1))" ;;
+            esac
+          fi
+          if ! [[ "$next" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::'$next' isn't a version like 1.2.3 or 1.2.3-beta.1"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$next" > /dev/null; then
+            echo "::error::Tag v$next already exists"
+            exit 1
+          fi
+          echo "Bumping $current → $next"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "tag=v$next" >> "$GITHUB_OUTPUT"
+      - name: Unreleased changes to release
+        run: |
+          # Entries ("- …") between "## [Unreleased]" and the next "## [" heading.
+          count=$(awk '/^## \[Unreleased\]/ { on = 1; next } /^## \[/ { on = 0 } on && /^- / { n++ } END { print n + 0 }' CHANGELOG.md)
+          if [ "$count" -eq 0 ]; then
+            echo "::error::CHANGELOG.md's Unreleased section is empty: nothing to release"
+            exit 1
+          fi
+      - name: Update gradle.properties and CHANGELOG.md
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          sed -i "s/^pluginVersion=.*/pluginVersion=$VERSION/" gradle.properties
+          # A new empty Unreleased section above the released one.
+          sed -i "0,/^## \[Unreleased\]$/s//## [Unreleased]\n\n## [$VERSION]/" CHANGELOG.md
+          git diff
+      - name: Commit, tag and push
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "Release ${TAG#v}"
+          git tag "$TAG"
+          # Both or neither: fails if main moved since the checkout.
+          git push --atomic origin main "$TAG"
+
+  release:
+    needs: bump
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.bump.outputs.tag }}
+    secrets: inherit
