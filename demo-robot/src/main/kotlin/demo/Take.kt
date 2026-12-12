@@ -20,6 +20,18 @@ class Take(private val w: Wrangler, private val demo: Path) {
         w.pause(d)
     }
 
+    /** [hold], with every notification cleared first and any new one cleared within a second: for stills they'd cover. */
+    private fun holdClear(d: Duration, still: String) {
+        val lifetime = w.notificationLifetime
+        w.notificationLifetime = Duration.ZERO
+        try {
+            w.tidyNotifications()
+            hold(d, still)
+        } finally {
+            w.notificationLifetime = lifetime
+        }
+    }
+
     private fun startTask(n: Int, title: String, mode: String, prompt: String?, newTaskStill: String? = null) {
         log("New Task: #$n $title")
         w.newTask(issue(n, title), hold = if (newTaskStill != null) 3.seconds else 1.seconds)
@@ -182,12 +194,7 @@ class Take(private val w: Wrangler, private val demo: Path) {
                 Wrangler.File(demo.resolve("scripts/wrangler/setup.sh")),
                 Wrangler.Chat("6"),
             )
-            // Earlier tasks' "Finished" notifications would cover setup.sh.
-            val lifetime = w.notificationLifetime
-            w.notificationLifetime = kotlin.time.Duration.ZERO
-            w.tidyNotifications()
-            w.notificationLifetime = lifetime
-            hold(6.seconds, still = "S7 your scripts")
+            holdClear(6.seconds, still = "S7 your scripts") // earlier tasks' "Finished" notifications would cover setup.sh
             w.setWranglerWidth(panelWidth.toDouble())
         }),
         11 to ("Merge and clean up" to {
@@ -214,7 +221,7 @@ class Take(private val w: Wrangler, private val demo: Path) {
                 w.robot.exists(DELETE_BRANCHES)
             }
             w.robot.component(DELETE_BRANCHES).runJs("if (!component.isSelected()) component.doClick()", runInEdt = true)
-            hold(4.seconds, still = "S9 clean up")
+            holdClear(4.seconds, still = "S9 clean up") // e.g. "#4 Finished: … reported a failure" in the corner
             w.robot.component("//div[@class='JButton' and @visible_text='Remove']").press()
             w.allowScriptIfAsked(10.seconds)
             w.waitUntil("#1 to be removed", 2.minutes) { w.status("1") == null }
