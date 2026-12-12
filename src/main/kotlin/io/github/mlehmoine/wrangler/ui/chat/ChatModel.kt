@@ -169,7 +169,7 @@ class ChatReducer(private val keyPrefix: String = "") {
                 if (card == null) {
                     toolIndex[e.id] = items.size
                     items += ChatItem.ToolCard(key("tc"), e.id, e.kind ?: "other", e.title ?: WranglerBundle.message("chatModel.tool.defaultTitle"), e.status ?: ToolStatus.IN_PROGRESS,
-                        e.locations.orEmpty(), e.output, e.diffs.orEmpty(), e.t, if (e.status?.finished == true) e.t else null,
+                        e.locations.orEmpty(), e.output?.let { Subagents.shownOutput(e.subagent == true, it) }, e.diffs.orEmpty(), e.t, if (e.status?.finished == true) e.t else null,
                         parentId = e.parentId, subagent = e.subagent == true)
                 } else {
                     val status = e.status ?: card.status
@@ -178,7 +178,7 @@ class ChatReducer(private val keyPrefix: String = "") {
                         title = e.title?.takeIf { it.isNotBlank() } ?: card.title,
                         status = status,
                         locations = e.locations?.takeIf { it.isNotEmpty() } ?: card.locations,
-                        output = e.output ?: card.output,
+                        output = e.output?.let { Subagents.shownOutput(card.subagent || e.subagent == true, it) } ?: card.output,
                         diffs = e.diffs ?: card.diffs,
                         finishedAt = card.finishedAt ?: if (status.finished) e.t else null,
                         parentId = card.parentId ?: e.parentId,
@@ -274,10 +274,9 @@ object Subagents {
             false
         }
         val settled = HashMap<String, ChatItem.ToolCard>()
-        fun settle(original: ChatItem.ToolCard, inProgress: Set<String> = emptySet()): ChatItem.ToolCard {
-            if (!original.subagent || original.id in inProgress) return original
-            settled[original.id]?.let { return it }
-            val card = if (isLaunchNotice(original.output)) original.copy(output = null) else original
+        fun settle(card: ChatItem.ToolCard, inProgress: Set<String> = emptySet()): ChatItem.ToolCard {
+            if (!card.subagent || card.id in inProgress) return card
+            settled[card.id]?.let { return it }
             val calls = raw[card.id].orEmpty().map { settle(it, inProgress + card.id) }
             val result = when {
                 !card.status.finished -> card
@@ -291,10 +290,15 @@ object Subagents {
     }
 
     /**
-     * Claude Code's result for an Agent call it runs in the background: a note to the model (with the sub-agent's
-     * internal id), not the sub-agent's report, so its card doesn't show it.
+     * What an Agent card shows for its call's [output]. A sub-agent started in the background returns at once with
+     * Claude Code's "Async agent launched" notice, metadata meant for the model (it carries the agent's id): the card
+     * says it's running in the background instead.
      */
-    fun isLaunchNotice(output: String?): Boolean = output?.trimStart()?.startsWith("Async agent launched successfully") == true
+    fun shownOutput(subagent: Boolean, output: String): String =
+        if (subagent && output.trimStart().startsWith(ASYNC_LAUNCHED)) WranglerBundle.message("chatModel.subagent.background")
+        else output
+
+    private const val ASYNC_LAUNCHED = "Async agent launched"
 
     /**
      * The sub-agents still at work: their Agent card hasn't finished, or one of their calls hasn't (a sub-agent in

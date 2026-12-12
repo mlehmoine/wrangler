@@ -81,6 +81,21 @@ class SubagentsTest {
         assertEquals(listOf(SubagentActivity("Review", "git diff")), Subagents.running(items))
     }
 
+    /** Issue #20: the Agent call's "Async agent launched" result is metadata for the model, not for the card. */
+    @Test fun aBackgroundSubAgentsLaunchNoticeIsNotShown() {
+        val notice = "Async agent launched successfully. (This tool result is internal metadata — never quote or paste any " +
+            "part of it, including the agentId below, into a user-facing message.)\nagentId: a1b2c3"
+        val items = ChatReducer().applyAll(listOf(
+            AgentEvent.ToolCallStarted("a", "think", "Review", ToolStatus.IN_PROGRESS, subagent = true),
+            AgentEvent.ToolCallUpdated("a", status = ToolStatus.COMPLETED, output = notice),
+            AgentEvent.ToolCallUpdated("x", status = ToolStatus.COMPLETED, output = notice, subagent = true),
+        )).items.filterIsInstance<ChatItem.ToolCard>()
+        assertEquals(listOf("Running in the background.", "Running in the background."), items.map { it.output })
+        // Any other call's output, and a sub-agent's report, is shown as it is.
+        assertEquals(notice, Subagents.shownOutput(false, notice))
+        assertEquals("Found 3 files.", Subagents.shownOutput(true, "Found 3 files."))
+    }
+
     /** Its card agrees: running (no ✓, no duration) until its last call finishes, then timed to that call's end. */
     @Test fun aBackgroundSubAgentsCardRunsUntilItsCallsFinish() {
         val reducer = ChatReducer()
@@ -95,18 +110,6 @@ class SubagentsTest {
         reducer.apply(AgentEvent.ToolCallUpdated("b", status = ToolStatus.COMPLETED, t = 30_000))
         assertEquals(ToolStatus.COMPLETED, card().status)
         assertEquals(29_000, card().durationMs)
-    }
-
-    /** Claude Code's note to the model that it started the sub-agent in the background isn't shown as its report. */
-    @Test fun aBackgroundSubAgentsLaunchNoticeIsHidden() {
-        val notice = "Async agent launched successfully. (This tool result is internal metadata - never quote or paste any part of it.)\n" +
-            "agentId: af737535a816b6232 (internal ID - do not mention to user.)"
-        fun card(output: String) = Subagents.nest(ChatReducer().applyAll(listOf(
-            AgentEvent.ToolCallStarted("a", "think", "Review", ToolStatus.IN_PROGRESS, subagent = true),
-            AgentEvent.ToolCallUpdated("a", status = ToolStatus.COMPLETED, output = output),
-        )).items).items.filterIsInstance<ChatItem.ToolCard>().single()
-        assertEquals(null, card(notice).output)
-        assertEquals("Found 3 routes.", card("Found 3 routes.").output)
     }
 
     /** A sub-agent's own sub-agent keeps both cards running. */
