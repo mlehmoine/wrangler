@@ -81,6 +81,35 @@ class SubagentsTest {
         assertEquals(listOf(SubagentActivity("Review", "git diff")), Subagents.running(items))
     }
 
+    /** Its card agrees: running (no ✓, no duration) until its last call finishes, then timed to that call's end. */
+    @Test fun aBackgroundSubAgentsCardRunsUntilItsCallsFinish() {
+        val reducer = ChatReducer()
+        fun card() = Subagents.nest(reducer.snapshot().items).items.filterIsInstance<ChatItem.ToolCard>().single()
+        reducer.applyAll(listOf(
+            AgentEvent.ToolCallStarted("a", "think", "Review", ToolStatus.IN_PROGRESS, subagent = true, t = 1_000),
+            AgentEvent.ToolCallStarted("b", "execute", "git diff", ToolStatus.IN_PROGRESS, parentId = "a", t = 2_000),
+            AgentEvent.ToolCallUpdated("a", status = ToolStatus.COMPLETED, t = 4_000),
+        ))
+        assertEquals(ToolStatus.IN_PROGRESS, card().status)
+        assertEquals(null, card().durationMs)
+        reducer.apply(AgentEvent.ToolCallUpdated("b", status = ToolStatus.COMPLETED, t = 30_000))
+        assertEquals(ToolStatus.COMPLETED, card().status)
+        assertEquals(29_000, card().durationMs)
+    }
+
+    /** A sub-agent's own sub-agent keeps both cards running. */
+    @Test fun aNestedBackgroundSubAgentKeepsItsAncestorsRunning() {
+        val nested = Subagents.nest(ChatReducer().applyAll(listOf(
+            AgentEvent.ToolCallStarted("a", "think", "Outer", ToolStatus.IN_PROGRESS, subagent = true, t = 1),
+            AgentEvent.ToolCallStarted("b", "think", "Inner", ToolStatus.IN_PROGRESS, parentId = "a", subagent = true, t = 2),
+            AgentEvent.ToolCallUpdated("b", status = ToolStatus.COMPLETED, t = 3),
+            AgentEvent.ToolCallUpdated("a", status = ToolStatus.COMPLETED, t = 4),
+            AgentEvent.ToolCallStarted("c", "read", "Read x", ToolStatus.IN_PROGRESS, parentId = "b", t = 5),
+        )).items)
+        assertEquals(ToolStatus.IN_PROGRESS, nested.items.filterIsInstance<ChatItem.ToolCard>().single().status)
+        assertEquals(ToolStatus.IN_PROGRESS, nested.children.getValue("a").single().status)
+    }
+
     @Test fun theTaskListShowsItsSubAgents() {
         val task = TaskRecord().apply { id = "t"; name = "t"; sessionIds += "s" }
         fun lines(n: Int) = TaskDetails.lines(task, WranglerModel(tasks = listOf(task), agents = mapOf("t" to AgentStatus(
