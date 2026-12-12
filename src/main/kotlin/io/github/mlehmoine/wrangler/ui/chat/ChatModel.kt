@@ -169,7 +169,7 @@ class ChatReducer(private val keyPrefix: String = "") {
                 if (card == null) {
                     toolIndex[e.id] = items.size
                     items += ChatItem.ToolCard(key("tc"), e.id, e.kind ?: "other", e.title ?: WranglerBundle.message("chatModel.tool.defaultTitle"), e.status ?: ToolStatus.IN_PROGRESS,
-                        e.locations.orEmpty(), e.output, e.diffs.orEmpty(), e.t, if (e.status?.finished == true) e.t else null,
+                        e.locations.orEmpty(), e.output?.let { Subagents.shownOutput(e.subagent == true, it) }, e.diffs.orEmpty(), e.t, if (e.status?.finished == true) e.t else null,
                         parentId = e.parentId, subagent = e.subagent == true)
                 } else {
                     val status = e.status ?: card.status
@@ -178,7 +178,7 @@ class ChatReducer(private val keyPrefix: String = "") {
                         title = e.title?.takeIf { it.isNotBlank() } ?: card.title,
                         status = status,
                         locations = e.locations?.takeIf { it.isNotEmpty() } ?: card.locations,
-                        output = e.output ?: card.output,
+                        output = e.output?.let { Subagents.shownOutput(card.subagent || e.subagent == true, it) } ?: card.output,
                         diffs = e.diffs ?: card.diffs,
                         finishedAt = card.finishedAt ?: if (status.finished) e.t else null,
                         parentId = card.parentId ?: e.parentId,
@@ -288,6 +288,17 @@ object Subagents {
         fun settleItem(item: ChatItem) = if (item is ChatItem.ToolCard) settle(item) else item
         return Nested(top.map(::settleItem), raw.mapValuesTo(LinkedHashMap()) { (_, calls) -> calls.map(::settle) })
     }
+
+    /**
+     * What an Agent card shows for its call's [output]. A sub-agent started in the background returns at once with
+     * Claude Code's "Async agent launched" notice, metadata meant for the model (it carries the agent's id): the card
+     * says it's running in the background instead.
+     */
+    fun shownOutput(subagent: Boolean, output: String): String =
+        if (subagent && output.trimStart().startsWith(ASYNC_LAUNCHED)) WranglerBundle.message("chatModel.subagent.background")
+        else output
+
+    private const val ASYNC_LAUNCHED = "Async agent launched"
 
     /**
      * The sub-agents still at work: their Agent card hasn't finished, or one of their calls hasn't (a sub-agent in
