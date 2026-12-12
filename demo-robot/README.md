@@ -27,7 +27,8 @@ It's a separate Gradle build. The plugin's build never sees its dependencies, an
    It's IntelliJ IDEA with this branch's Wrangler and the robot server, listening on `127.0.0.1:8580`. It opens
    `~/projects/wrangler-demo` (or `DEMO_REPO`) straight away. Its settings persist in `.intellijPlatform/sandbox/`,
    separate from `runIde`'s. Quitting it, or closing its last window, ends the Gradle command; start it again the
-   same way.
+   same way. It remembers the setup below (demo project open, Wrangler showing, **Stalled after** = 1), so after a
+   restart you can go straight to [A take](#a-take). If the project doesn't open, run `setup` again.
 
 2. **Close `wrangler-demo` in your normal IDE.** Both IDEs would see the same worktrees.
 
@@ -56,6 +57,8 @@ It's a separate Gradle build. The plugin's build never sees its dependencies, an
    ./gradlew -p demo-robot -q run --args=probe
    ```
 
+   It runs the task through every step and should end with `✓ Probe passed`.
+
 ## A take
 
 ```
@@ -63,8 +66,14 @@ It's a separate Gradle build. The plugin's build never sees its dependencies, an
 ./gradlew -p demo-robot -q run --args=take      # waits for Enter: start recording first
 ```
 
-`take 7 9` runs scenes 7 to 9, and `scene 8` runs only scene 8, so a take that goes wrong can pick up where it left
-off. `scenes` lists them. Scene 12 (an agent in the terminal) is left out: do it by hand if you want it.
+`check` lists anything in the way. Tasks you made on `wrangler-demo` in your normal IDE count too: remove them there,
+then close `wrangler-demo` in that IDE.
+
+`take` runs `check` again, then waits. Start your screen recorder, then press Enter. From then on it prints
+timestamps, with a 📷 line at each still.
+
+If a scene goes wrong, stop the take with Ctrl+C and pick up from there: `take 7` runs from scene 7 to the end,
+`take 7 9` runs scenes 7 to 9, and `scene 8` runs only scene 8. `scenes` lists them. Scene 12 (an agent in the terminal) is left out: do it by hand if you want it.
 
 The log's times start when you press Enter. Copy the 📷 lines into `RECORDING.md`'s timestamp log.
 
