@@ -174,12 +174,21 @@ class Take(private val w: Wrangler, private val demo: Path) {
         }),
         10 to ("Your scripts" to {
             startTask(6, "Cook a recipe", "Accept edits", prompt = null)
+            w.hideToolWindow("Version Control") // S4b's Git log would take the bottom third
+            val panelWidth = w.wranglerWidth()
+            w.setWranglerWidth(0.22) // room for the two scripts and the chat
             w.sideBySide(
                 Wrangler.File(demo.resolve(".wrangler.json")),
                 Wrangler.File(demo.resolve("scripts/wrangler/setup.sh")),
                 Wrangler.Chat("6"),
             )
+            // Earlier tasks' "Finished" notifications would cover setup.sh.
+            val lifetime = w.notificationLifetime
+            w.notificationLifetime = kotlin.time.Duration.ZERO
+            w.tidyNotifications()
+            w.notificationLifetime = lifetime
             hold(6.seconds, still = "S7 your scripts")
+            w.setWranglerWidth(panelWidth.toDouble())
         }),
         11 to ("Merge and clean up" to {
             w.waitUntil("#1 to finish", 10.minutes) { finished(1) }
