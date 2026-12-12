@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - Claude Code chats say when Claude Code is ignoring the project's permission allowlist (`permissions.allow` in `.claude/settings.json`) because the folder hasn't been trusted yet, and how to trust it. Until then, it asks before running commands the project allows.
