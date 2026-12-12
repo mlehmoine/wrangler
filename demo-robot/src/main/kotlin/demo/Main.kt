@@ -85,7 +85,13 @@ fun main(args: Array<String>) {
                 println("  local: ${localBranches(demo).joinToString().ifEmpty { "none" }} (and those of the tasks above)")
                 println("  on origin (GitHub): ${remote.joinToString().ifEmpty { "none" }}")
                 print("Type yes to go on: ")
-                if (readlnOrNull()?.trim() != "yes") exitProcess(1)
+                System.out.flush()
+                val answer = readlnOrNull()
+                if (answer?.trim() != "yes") {
+                    System.err.println(if (answer == null) "\n✗ No answer: stdin is closed, so reset can't ask. Run it from a terminal."
+                        else "✗ Nothing reset: you typed \"${answer.trim()}\", not yes.")
+                    exitProcess(1)
+                }
                 for (task in tasks) {
                     if (w.agentRunning(task)) {
                         w.taskAction(task, "Wrangler.StopAgent")
@@ -101,7 +107,11 @@ fun main(args: Array<String>) {
                 for (b in localBranches(demo)) println(git(demo, "branch", "-D", b).trim())
                 for (b in remote) println(git(demo, "push", "origin", "--delete", b).trim())
                 git(demo, "fetch", "--prune", "origin")
-                check(w, demo)
+                println()
+                if (!check(w, demo)) {
+                    System.err.println("✗ Reset finished, but the checks above still fail.")
+                    exitProcess(1)
+                }
             }
             "probe" -> {
                 // Exercises every chat operation the take uses, on a throwaway task with a tiny prompt.
@@ -205,7 +215,11 @@ private fun remoteBranches(demo: Path): List<String>? {
     return out.lines().mapNotNull { it.substringAfter("refs/heads/", "").ifEmpty { null } }.filter { it != "main" }
 }
 
+/** git's output; throws with that output if git fails. */
 private fun git(dir: Path, vararg args: String): String {
     val p = ProcessBuilder("git", *args).directory(dir.toFile()).redirectErrorStream(true).start()
-    return p.inputStream.bufferedReader().readText().also { p.waitFor() }
+    val out = p.inputStream.bufferedReader().readText()
+    val code = p.waitFor()
+    check(code == 0) { "git ${args.joinToString(" ")} failed (exit $code) in $dir:\n${out.trim().prependIndent("  ")}" }
+    return out
 }
