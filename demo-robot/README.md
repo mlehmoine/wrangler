@@ -104,6 +104,7 @@ Reopen any issues the agents closed (they shouldn't: nothing is pushed).
 | `shot <file.png>` | the sandbox window as drawn, at half size, whatever Space it's on |
 | `files <path>...` | show demo repository files side by side (tests the layout) |
 | `scrollto <task> [label]` | expand a chat's newest card naming `label` (default: the smoke test) and scroll it to the top |
+| `subagents <task>` | how many tool calls each of a task's sub-agents has made, from Wrangler's chat model |
 | `width [fraction]` | the Wrangler tool window's width, or set it (`0.22` = 22% of the window) |
 | `texts` | every visible text in the IDE |
 | `js <file.js>` | run a script's body in the IDE, with the driver's helpers, and print what it returns |

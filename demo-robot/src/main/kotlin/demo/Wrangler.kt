@@ -245,6 +245,26 @@ class Wrangler(val robot: RemoteRobot) {
     )
 
     /** The chat transcript's text, one line per card or paragraph (through accessibility: it's Compose). */
+    /**
+     * How many tool calls each of task [ref]'s sub-agents has made so far, in the order they started: from Wrangler's
+     * chat model, so cards that are off screen or collapsed count too.
+     */
+    fun subagentCalls(ref: String): List<Int> = text(
+        """
+        var chat = cls('agents.SessionManager').getField('Companion').get(null).getInstance(project).existingChat(need(${jsString(ref)}).getId())
+        if (chat == null) return ''
+        var items = chat.getState().getValue().getItems(), agents = [], counts = {}
+        for (var i = 0; i < items.size(); i++) {
+            var it = items.get(i)
+            if (typeof it.getSubagent !== 'function') continue
+            if (it.getSubagent()) { agents.push('' + it.getId()); counts['' + it.getId()] = 0 }
+            var parent = it.getParentId()
+            if (parent != null && counts['' + parent] !== undefined) counts['' + parent]++
+        }
+        return agents.map(function (a) { return counts[a] }).join(',')
+        """.trimIndent(),
+    ).split(',').mapNotNull { it.trim().toIntOrNull() }
+
     fun transcript(ref: String): List<String> =
         text("return accessible(${jsString(ref)}).map(function (n) { return n.name.replace(/\\n/g, ' ⏎ ') }).join('\\n')")
             .lines().filter { it.isNotBlank() }
