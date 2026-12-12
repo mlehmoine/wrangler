@@ -145,7 +145,13 @@ class Wrangler(val robot: RemoteRobot) {
     fun openChat(ref: String) = run("later(function () { chatFiles().open(need(${jsString(ref)}), true) })")
 
     /** Runs a Wrangler action (for example `Wrangler.ShowChanges`) on task [ref], as its context menu would. */
-    fun taskAction(ref: String, actionId: String) = run(
+    fun taskAction(ref: String, actionId: String) {
+        // The task list's actions need it on screen; a hidden tool window may not have built it yet.
+        showToolWindow("Wrangler")
+        waitUntil("the Wrangler task list to show", 10.seconds) {
+            text("var tw = ToolWindowManager.getInstance(project).getToolWindow('Wrangler'); try { return tw.isVisible() && taskTree().isShowing() } catch (e) { return false }") == "true"
+        }
+        run(
         """
         var t = need(${jsString(ref)}), tree = taskTree(), row = -1
         for (var i = 0; i < tree.getRowCount(); i++) {
@@ -157,7 +163,8 @@ class Wrangler(val robot: RemoteRobot) {
         tree.scrollRowToVisible(row)
         action(${jsString(actionId)}, tree)
         """.trimIndent(),
-    )
+        )
+    }
 
     /**
      * Removes task [ref] through Remove Task, answering its dialogs: discards uncommitted work, deletes the branch,
@@ -216,15 +223,48 @@ class Wrangler(val robot: RemoteRobot) {
             Thread.sleep(millisPerChar)
         }
         Thread.sleep(400)
-        run(
-            """
-            var send = one(chatRoot(${jsString(ref)}), function (c) { return typeof c.doClick === 'function' && c.getText() == 'Send' })
-            later(function () { send.doClick() })
-            """.trimIndent(),
-        )
+        // A click on a Send button that isn't enabled yet does nothing, and the draft is lost when the chat is next
+        // closed: keep clicking until the message box empties.
+        val start = TimeSource.Monotonic.markNow()
+        while (true) {
+            run(
+                """
+                var send = one(chatRoot(${jsString(ref)}), function (c) { return typeof c.doClick === 'function' && c.getText() == 'Send' })
+                later(function () { if (send.isEnabled()) send.doClick() })
+                """.trimIndent(),
+            )
+            Thread.sleep(1500)
+            if (messageBox(ref).isBlank()) return
+            if (start.elapsedNow() > 60.seconds) error("#$ref: the message is still in its box after a minute of pressing Send")
+        }
     }
 
+    /** What's typed in the chat's message box. */
+    fun messageBox(ref: String): String = text(
+        "return one(chatRoot(${jsString(ref)}), function (c) { return c.getClass().getSimpleName() == 'EditorComponentImpl' }).getEditor().getDocument().getText()",
+    )
+
     /** The chat transcript's text, one line per card or paragraph (through accessibility: it's Compose). */
+    /**
+     * How many tool calls each of task [ref]'s sub-agents has made so far, in the order they started: from Wrangler's
+     * chat model, so cards that are off screen or collapsed count too.
+     */
+    fun subagentCalls(ref: String): List<Int> = text(
+        """
+        var chat = cls('agents.SessionManager').getField('Companion').get(null).getInstance(project).existingChat(need(${jsString(ref)}).getId())
+        if (chat == null) return ''
+        var items = chat.getState().getValue().getItems(), agents = [], counts = {}
+        for (var i = 0; i < items.size(); i++) {
+            var it = items.get(i)
+            if (typeof it.getSubagent !== 'function') continue
+            if (it.getSubagent()) { agents.push('' + it.getId()); counts['' + it.getId()] = 0 }
+            var parent = it.getParentId()
+            if (parent != null && counts['' + parent] !== undefined) counts['' + parent]++
+        }
+        return agents.map(function (a) { return counts[a] }).join(',')
+        """.trimIndent(),
+    ).split(',').mapNotNull { it.trim().toIntOrNull() }
+
     fun transcript(ref: String): List<String> =
         text("return accessible(${jsString(ref)}).map(function (n) { return n.name.replace(/\\n/g, ' ⏎ ') }).join('\\n')")
             .lines().filter { it.isNotBlank() }
@@ -247,27 +287,48 @@ class Wrangler(val robot: RemoteRobot) {
     )
 
     /**
-     * Scrolls the chat until the [last] (or first) transcript card whose name contains [label] sits [top] pixels below
-     * the transcript's top. The transcript is a lazy list, so a card off screen isn't in the accessibility tree at all:
-     * it scrolls up looking for it, then nudges it into place. Returns false if the card never turned up.
+     * Brings the chat's newest transcript card whose name contains [label] to [top] pixels below the transcript's top,
+     * or as near as it goes (a card near the end can't scroll higher than the end allows), expanding it if [expand].
+     * Returns false if the card isn't on screen afterwards.
+     *
+     * The transcript is a lazy list: only cards on screen are in the accessibility tree, and their order there isn't
+     * reliably the order on screen. So it starts from the end, scrolls up until a card turns up, and always takes the
+     * lowest one on screen, which is the newest (or with [oldest], the highest: the first of a run of cards).
      */
-    fun scrollChatTo(ref: String, label: String, last: Boolean = true, top: Int = 12): Boolean {
-        repeat(60) {
-            // The card's offset from the transcript's top, or 'none' while it's off screen.
-            val y = text(
+    fun scrollChatTo(ref: String, label: String, expand: Boolean = false, top: Int = 12, oldest: Boolean = false): Boolean {
+        repeat(8) { wheel(ref, 25) }
+        Thread.sleep(500)
+        var expanded = !expand
+        var previous: Int? = null
+        var stuck = 0
+        repeat(80) {
+            // "<card's offset from the transcript's top> <transcript height> <expanded>", or "none <height>".
+            val parts = text(
                 """
                 var panel = one(chatRoot(${jsString(ref)}), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
-                var hits = accessible(${jsString(ref)}).filter(function (n) {
-                    return n.name.indexOf(${jsString(label)}) >= 0 && n.ac.getAccessibleAction() != null && n.ac.getAccessibleComponent() != null
-                })
-                if (hits.length == 0) return 'none'
-                var hit = hits[${if (last) "hits.length - 1" else "0"}]
-                return Math.round(hit.ac.getAccessibleComponent().getLocationOnScreen().y - panel.getLocationOnScreen().y)
+                var hit = lowestCard(${jsString(ref)}, ${jsString(label)}, $oldest)
+                if (hit == null) return 'none ' + panel.getHeight()
+                return Math.round(hit.ac.getAccessibleComponent().getLocationOnScreen().y - panel.getLocationOnScreen().y) +
+                    ' ' + panel.getHeight() + ' ' + (hit.name.indexOf('▾') >= 0)
                 """.trimIndent(),
-            ).trim()
-            val offset = y.toDoubleOrNull()?.toInt()
+            ).trim().split(" ")
+            val offset = parts[0].toDoubleOrNull()?.toInt()
+            val height = parts[1].toDoubleOrNull()?.toInt() ?: 0
+            if (offset != null && !expanded) {
+                if (parts.getOrNull(2) != "true") {
+                    run("var hit = lowestCard(${jsString(ref)}, ${jsString(label)}, $oldest); if (hit != null) hit.ac.getAccessibleAction().doAccessibleAction(0)")
+                    Thread.sleep(800)
+                }
+                expanded = true
+                previous = null
+                return@repeat
+            }
+            val visible = offset != null && offset in 0 until height - 30
+            // Scrolling no longer moves it: it's as high (or low) as the chat goes.
+            if (offset != null && offset == previous) { if (++stuck >= 2) return visible } else stuck = 0
+            previous = offset
             val notches = when {
-                offset == null -> -3                   // not composed yet: it's above, since the chat sticks to its end
+                offset == null -> -2                   // not on screen yet: it's above, as this started from the end
                 offset in top - 15..top + 15 -> return true
                 offset > top -> ((offset - top) / 60).coerceIn(1, 5)
                 else -> -((top - offset) / 60).coerceIn(1, 5)
@@ -277,6 +338,18 @@ class Wrangler(val robot: RemoteRobot) {
         }
         return false
     }
+
+    /** Expands (or collapses) every card on screen whose name contains [label]; returns how many it pressed. */
+    fun setCardsExpanded(ref: String, label: String, expanded: Boolean): Int = text(
+        """
+        var hits = accessible(${jsString(ref)}).filter(function (n) {
+            return n.name.indexOf(${jsString(label)}) >= 0 && n.ac.getAccessibleAction() != null &&
+                n.name.indexOf(${jsString(if (expanded) "▸" else "▾")}) >= 0
+        })
+        for (var i = 0; i < hits.length; i++) hits[i].ac.getAccessibleAction().doAccessibleAction(0)
+        return hits.length
+        """.trimIndent(),
+    ).trim().toDouble().toInt()
 
     /** Turns the mouse wheel over the chat's transcript, without moving the pointer: positive scrolls down. */
     private fun wheel(ref: String, notches: Int) = run(
@@ -442,7 +515,7 @@ class Wrangler(val robot: RemoteRobot) {
                 })(root)
                 return out
             }
-            function one(root, pred) { var r = all(root, pred); if (r.length == 0) throw 'component not found'; return r[0] }
+            function one(root, pred, what) { var r = all(root, pred); if (r.length == 0) throw (what || 'component') + ' not found'; return r[0] }
             function chatRoot(ref) {
                 var eds = FileEditorManager.getInstance(project).getEditors(chatFiles().file(need(ref)))
                 if (eds.length == 0) throw 'chat not open: ' + ref
@@ -464,10 +537,22 @@ class Wrangler(val robot: RemoteRobot) {
                 })(panel.getAccessibleContext())
                 return out
             }
+            function lowestCard(ref, label, highest) {
+                var panel = one(chatRoot(ref), function (c) { return c.getClass().getSimpleName() == 'ComposePanel' })
+                var top = panel.getLocationOnScreen().y, bottom = top + panel.getHeight(), best = null, bestY = -1
+                var hits = accessible(ref)
+                for (var i = 0; i < hits.length; i++) {
+                    var n = hits[i], comp = n.ac.getAccessibleComponent()
+                    if (n.name.indexOf(label) < 0 || n.ac.getAccessibleAction() == null || comp == null) continue
+                    var y = comp.getLocationOnScreen().y
+                    if (y >= top - 400 && y < bottom && (best == null || (highest ? y < bestY : y > bestY))) { best = n; bestY = y }
+                }
+                return best
+            }
             function taskTree() {
                 return one(ToolWindowManager.getInstance(project).getToolWindow('Wrangler').getComponent(), function (c) {
                     return typeof c.getRowCount === 'function' && typeof c.getPathForRow === 'function'
-                })
+                }, "Wrangler's task list")
             }
             function action(id, component) {
                 later(function () { var am = ActionManager.getInstance(); am.tryToExecute(am.getAction(id), null, component, 'WranglerDemoRobot', true) })

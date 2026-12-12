@@ -27,7 +27,8 @@ It's a separate Gradle build. The plugin's build never sees its dependencies, an
    It's IntelliJ IDEA with this branch's Wrangler and the robot server, listening on `127.0.0.1:8580`. It opens
    `~/projects/wrangler-demo` (or `DEMO_REPO`) straight away. Its settings persist in `.intellijPlatform/sandbox/`,
    separate from `runIde`'s. Quitting it, or closing its last window, ends the Gradle command; start it again the
-   same way.
+   same way. It remembers the setup below (demo project open, Wrangler showing, **Stalled after** = 1), so after a
+   restart you can go straight to [A take](#a-take). If the project doesn't open, run `setup` again.
 
 2. **Close `wrangler-demo` in your normal IDE.** Both IDEs would see the same worktrees.
 
@@ -56,15 +57,23 @@ It's a separate Gradle build. The plugin's build never sees its dependencies, an
    ./gradlew -p demo-robot -q run --args=probe
    ```
 
+   It runs the task through every step and should end with `✓ Probe passed`.
+
 ## A take
 
 ```
-./gradlew -p demo-robot -q run --args=check     # what isn't ready (leftover tasks, worktrees, branches, ports)
+./gradlew -p demo-robot -q run --args=check     # what isn't ready (leftover tasks, worktrees, local or GitHub branches, ports)
 ./gradlew -p demo-robot -q run --args=take      # waits for Enter: start recording first
 ```
 
-`take 7 9` runs scenes 7 to 9, and `scene 8` runs only scene 8, so a take that goes wrong can pick up where it left
-off. `scenes` lists them. Scene 12 (an agent in the terminal) is left out: do it by hand if you want it.
+`check` lists anything in the way. Tasks you made on `wrangler-demo` in your normal IDE count too: remove them there,
+then close `wrangler-demo` in that IDE.
+
+`take` runs `check` again, then waits. Start your screen recorder, then press Enter. From then on it prints
+timestamps, with a 📷 line at each still.
+
+If a scene goes wrong, stop the take with Ctrl+C and pick up from there: `take 7` runs from scene 7 to the end,
+`take 7 9` runs scenes 7 to 9, and `scene 8` runs only scene 8. `scenes` lists them. Scene 12 (an agent in the terminal) is left out: do it by hand if you want it.
 
 The log's times start when you press Enter. Copy the 📷 lines into `RECORDING.md`'s timestamp log.
 
@@ -83,8 +92,10 @@ Reset before the next take:
 
 It asks first, then:
 - stops any agent still working
-- removes every task, discarding uncommitted work and deleting the branches
+- removes every task, discarding uncommitted work
 - resets the demo repository's `main` to `origin/main`
+- deletes every branch but `main`, both local and on GitHub (agents sometimes push theirs). A branch left on
+  GitHub makes New Task warn that the branch already exists, which spoils the S2 still
 - runs `check`
 
 The reset matters: scene 11 merges #1's fix into `main` locally. If that merge stays, the next take's #1 finds its issue
@@ -101,9 +112,11 @@ Reopen any issues the agents closed (they shouldn't: nothing is pushed).
 | `transcript <task>` | a chat's transcript as the driver sees it (task: issue number or name) |
 | `shot <file.png>` | the sandbox window as drawn, at half size, whatever Space it's on |
 | `files <path>...` | show demo repository files side by side (tests the layout) |
-| `scrollto <task> [label]` | scroll a chat so its last card naming `label` (default `scripts/smoke.sh`) is at the top |
+| `scrollto <task> [label]` | expand a chat's newest card naming `label` (default: the smoke test) and scroll it to the top |
+| `subagents <task>` | how many tool calls each of a task's sub-agents has made, from Wrangler's chat model |
 | `width [fraction]` | the Wrangler tool window's width, or set it (`0.22` = 22% of the window) |
 | `texts` | every visible text in the IDE |
+| `js <file.js>` | run a script's body in the IDE, with the driver's helpers, and print what it returns |
 
 `http://127.0.0.1:8580` in a browser shows the IDE's live component tree, for finding XPaths.
 

@@ -20,6 +20,18 @@ class Take(private val w: Wrangler, private val demo: Path) {
         w.pause(d)
     }
 
+    /** [hold], with every notification cleared first and any new one cleared within a second: for stills they'd cover. */
+    private fun holdClear(d: Duration, still: String) {
+        val lifetime = w.notificationLifetime
+        w.notificationLifetime = Duration.ZERO
+        try {
+            w.tidyNotifications()
+            hold(d, still)
+        } finally {
+            w.notificationLifetime = lifetime
+        }
+    }
+
     private fun startTask(n: Int, title: String, mode: String, prompt: String?, newTaskStill: String? = null) {
         log("New Task: #$n $title")
         w.newTask(issue(n, title), hold = if (newTaskStill != null) 3.seconds else 1.seconds)
@@ -74,7 +86,20 @@ class Take(private val w: Wrangler, private val demo: Path) {
                     "`Quantity`, one to study the routes and tests. Then implement, add tests, smoke-test " +
                     "`/recipes/3/shopping-list`, and commit.",
             )
-            w.waitUntil("#5's sub-agents to start", 3.minutes) { w.transcript("5").any { it.contains("Agent", ignoreCase = true) } }
+            w.waitUntil("#5's two sub-agents to start", 3.minutes) { w.subagentCalls("5").size >= 2 }
+            // The still is the sub-agents' own tool calls, which show inside their cards: open those, and fold the
+            // setup card's Gradle log, which otherwise fills half the chat.
+            w.setCardsExpanded("5", ", Setup, ", expanded = false)
+            log("… waiting for both of #5's sub-agents to make a few tool calls")
+            val deadline = kotlin.time.TimeSource.Monotonic.markNow() + 2.minutes
+            while (true) {
+                val calls = runCatching { w.subagentCalls("5") }.getOrDefault(emptyList())
+                if (calls.size >= 2 && calls.all { it >= 3 }) break
+                if (deadline.hasPassedNow()) { log("⚠ #5's sub-agents made only $calls tool calls; taking the still anyway"); break }
+                w.pause(2.seconds)
+            }
+            runCatching { w.setCardsExpanded("5", ", Sub-agent, ", expanded = true) }
+            w.scrollChatTo("5", ", Sub-agent, ", oldest = true)
             hold(10.seconds, still = "S6 sub-agents")
         }),
         5 to ("A task that needs you (#3)" to {
@@ -111,10 +136,13 @@ class Take(private val w: Wrangler, private val demo: Path) {
         8 to ("Parallel runs, no port clashes" to {
             val three = listOf(1, 2, 5)
             w.waitUntil("#1, #2 and #5 to finish", 20.minutes, every = 5.seconds) { three.all(::finished) }
+            // One path each, named: left to choose, agents test several paths (#1's output then overflows its card, so
+            // its port scrolls out of view) or a 404 on purpose (a red ✗ and "Exit code 1" on camera).
+            val paths = mapOf(1 to "/items/expiring", 2 to "/recipes/cookable", 5 to "/recipes/3/shopping-list")
             for (n in three) {
                 w.openChat("$n")
                 hold(1.seconds)
-                w.send("$n", "Smoke-test that against the running app.")
+                w.send("$n", "Run `scripts/smoke.sh ${paths.getValue(n)}` once more, with just that path.")
             }
             w.waitUntil("the three smoke tests", 10.minutes, every = 3.seconds) { three.all(::finished) }
             // A narrow task list gives the three chats room: at full width their headers stack up and squeeze the
@@ -125,10 +153,7 @@ class Take(private val w: Wrangler, private val demo: Path) {
             hold(2.seconds)
             // Each chat shows its latest smoke test at the top, expanded: `▸ Pantry on http://localhost:808x`.
             for (n in three) {
-                if (!w.scrollChatTo("$n", "scripts/smoke.sh")) { log("⚠ #$n: no smoke-test card to show"); continue }
-                runCatching { w.pressInChat("$n", "scripts/smoke.sh", last = true, unlessContains = "▾") }
-                w.pause(1.seconds)
-                w.scrollChatTo("$n", "scripts/smoke.sh")
+                if (!w.scrollChatTo("$n", "Run, scripts/smoke.sh", expand = true)) log("⚠ #$n: no smoke-test card to show")
             }
             hold(8.seconds, still = "S8 side by side")
             w.setWranglerWidth(wranglerWidth.toDouble())
@@ -150,19 +175,27 @@ class Take(private val w: Wrangler, private val demo: Path) {
                 w.pause(3.seconds)
             }
             if (w.status("3") == "NEEDS_YOU") log("#3 still needs attention: check its chat")
-            w.taskAction("1", "Wrangler.ShowChanges")
+            w.hideToolWindow("Version Control") // a Git log left open would squeeze the diff
+            val panelWidth = w.wranglerWidth()
+            w.setWranglerWidth(0.22) // room for the diff's two sides
+            w.taskAction("1", "Wrangler.ShowBranchChanges")
             hold(6.seconds, still = "S4a changes")
+            w.setWranglerWidth(panelWidth.toDouble())
             w.taskAction("1", "Wrangler.ShowBranchHistory")
             hold(5.seconds, still = "S4b branch history")
         }),
         10 to ("Your scripts" to {
             startTask(6, "Cook a recipe", "Accept edits", prompt = null)
+            w.hideToolWindow("Version Control") // S4b's Git log would take the bottom third
+            val panelWidth = w.wranglerWidth()
+            w.setWranglerWidth(0.22) // room for the two scripts and the chat
             w.sideBySide(
                 Wrangler.File(demo.resolve(".wrangler.json")),
                 Wrangler.File(demo.resolve("scripts/wrangler/setup.sh")),
                 Wrangler.Chat("6"),
             )
-            hold(6.seconds, still = "S7 your scripts")
+            holdClear(6.seconds, still = "S7 your scripts") // earlier tasks' "Finished" notifications would cover setup.sh
+            w.setWranglerWidth(panelWidth.toDouble())
         }),
         11 to ("Merge and clean up" to {
             w.waitUntil("#1 to finish", 10.minutes) { finished(1) }
@@ -188,7 +221,7 @@ class Take(private val w: Wrangler, private val demo: Path) {
                 w.robot.exists(DELETE_BRANCHES)
             }
             w.robot.component(DELETE_BRANCHES).runJs("if (!component.isSelected()) component.doClick()", runInEdt = true)
-            hold(4.seconds, still = "S9 clean up")
+            holdClear(4.seconds, still = "S9 clean up") // e.g. "#4 Finished: … reported a failure" in the corner
             w.robot.component("//div[@class='JButton' and @visible_text='Remove']").press()
             w.allowScriptIfAsked(10.seconds)
             w.waitUntil("#1 to be removed", 2.minutes) { w.status("1") == null }

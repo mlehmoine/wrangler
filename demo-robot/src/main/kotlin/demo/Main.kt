@@ -24,10 +24,13 @@ usage (from the plugin repo): ./gradlew -p demo-robot -q run --args="<command>"
   probe             test every chat operation on a throwaway task (costs one tiny agent turn)
   tidy              expire notifications older than 8 s
   agent <task>...   whether each task's agent process is alive
+  subagents <task>  how many tool calls each of the task's sub-agents has made
+  action <task> <id>  run a Wrangler action on a task, e.g. Wrangler.ShowBranchChanges
   mode <task>       the chat's permission mode
   chat <task>       open a task's chat (the transcript reader sees only the chat on screen)
-  scrollto <task> [label]  scroll a chat so the last card naming label (default scripts/smoke.sh) is at its top
+  scrollto <task> [label]  expand a chat's newest card naming label (default: the smoke test) and scroll it to the top
   width [fraction]  the Wrangler tool window's width, or set it (0.22 = 22% of the window; 600 = pixels)
+  js <file.js>      run a script's body (with the driver's helpers) in the IDE and print what it returns
   texts             every visible text in the IDE
   shot <file.png>   the sandbox IDE's window as drawn, at half size
 
@@ -76,12 +79,22 @@ fun main(args: Array<String>) {
             "transcript" -> w.transcript(args[1]).forEach(::println)
             "files" -> w.sideBySide(*args.drop(1).map { Wrangler.File(demo.resolve(it)) }.toTypedArray())
             "remove" -> args.drop(1).forEach(w::removeTask)
+            "action" -> w.taskAction(args[1], args[2])
             "reset" -> {
                 val tasks = w.statuses().keys
+                val remote = remoteBranches(demo) ?: error("couldn't list origin's branches: offline, or not signed in?")
                 println("This removes every Wrangler task (${tasks.joinToString().ifEmpty { "none" }}), discarding their")
-                println("uncommitted work and deleting their branches, and resets $demo's main to origin/main.")
+                println("uncommitted work, and resets $demo's main to origin/main. It deletes every branch but main:")
+                println("  local: ${localBranches(demo).joinToString().ifEmpty { "none" }} (and those of the tasks above)")
+                println("  on origin (GitHub): ${remote.joinToString().ifEmpty { "none" }}")
                 print("Type yes to go on: ")
-                if (readlnOrNull()?.trim() != "yes") exitProcess(1)
+                System.out.flush()
+                val answer = readlnOrNull()
+                if (answer?.trim() != "yes") {
+                    System.err.println(if (answer == null) "\n✗ No answer: stdin is closed, so reset can't ask. Run it from a terminal."
+                        else "✗ Nothing reset: you typed \"${answer.trim()}\", not yes.")
+                    exitProcess(1)
+                }
                 for (task in tasks) {
                     if (w.agentRunning(task)) {
                         w.taskAction(task, "Wrangler.StopAgent")
@@ -92,7 +105,16 @@ fun main(args: Array<String>) {
                 }
                 check(git(demo, "branch", "--show-current").trim() == "main") { "$demo isn't on main: check it out first" }
                 println(git(demo, "reset", "--hard", "origin/main").trim())
-                check(w, demo)
+                // Removing a task doesn't always delete its branch, and agents sometimes push theirs.
+                git(demo, "worktree", "prune")
+                for (b in localBranches(demo)) println(git(demo, "branch", "-D", b).trim())
+                for (b in remote) println(git(demo, "push", "origin", "--delete", b).trim())
+                git(demo, "fetch", "--prune", "origin")
+                println()
+                if (!check(w, demo)) {
+                    System.err.println("✗ Reset finished, but the checks above still fail.")
+                    exitProcess(1)
+                }
             }
             "probe" -> {
                 // Exercises every chat operation the take uses, on a throwaway task with a tiny prompt.
@@ -115,9 +137,10 @@ fun main(args: Array<String>) {
                 println("notifications after: ${w.text("return com.intellij.notification.NotificationsManager.getNotificationsManager().getNotificationsOfType(com.intellij.notification.Notification, project).length")}")
             }
             "agent" -> args.drop(1).forEach { println("#$it agent running: ${w.agentRunning(it)}") }
+            "subagents" -> println(w.subagentCalls(args[1]))
             "mode" -> println(w.text("var c = modeCombo(${jsString(args[1])}); return c == null ? 'no modes yet' : c.getSelectedItem().getName()"))
             "chat" -> w.openChat(args[1])
-            "scrollto" -> println(if (w.scrollChatTo(args[1], args.getOrElse(2) { "scripts/smoke.sh" })) "scrolled" else "card not found")
+            "scrollto" -> println(if (w.scrollChatTo(args[1], args.getOrElse(2) { "Run, scripts/smoke.sh" }, expand = true)) "scrolled" else "card not found")
             "width" -> if (args.size > 1) w.setWranglerWidth(args[1].toDouble()) else println(w.wranglerWidth())
             "stallprobe" -> {
                 // Runs the quiet script on a throwaway task and shows whether Wrangler counts its heartbeats as progress.
@@ -137,6 +160,7 @@ fun main(args: Array<String>) {
                 }
                 w.removeTask("stall-probe")
             }
+            "js" -> println(w.text(java.nio.file.Files.readString(Path.of(args[1]))))
             "texts" -> robot.visibleTexts().forEach(::println)
             "shot" -> w.windowShot(Path.of(args.getOrElse(1) { "robot.png" }))
             else -> {
@@ -169,8 +193,12 @@ private fun check(w: Wrangler, demo: Path): Boolean {
     val ahead = git(demo, "rev-list", "--count", "origin/main..main").trim()
     if (ahead != "0") problems += "the demo repository's main has $ahead commit(s) not on origin/main (a previous take's " +
         "merge?): agents would find their issues already fixed. Run git reset --hard origin/main there"
-    val branches = git(demo, "branch", "--list", "wrangler-demo-*").trim()
-    if (branches.isNotEmpty()) problems += "leftover branches: ${branches.lines().joinToString { it.trim() }}"
+    val local = localBranches(demo)
+    if (local.isNotEmpty()) problems += "leftover local branches (run reset): ${local.joinToString()}"
+    val remote = remoteBranches(demo)
+    if (remote == null) problems += "couldn't list origin's branches (offline, or gh/git not signed in?)"
+    else if (remote.isNotEmpty()) problems += "leftover branches on origin (run reset): ${remote.joinToString()}. " +
+        "New Task warns that the branch already exists"
     val busy = (8081..8090).filter { port -> runCatching { Socket("127.0.0.1", port).close() }.isSuccess }
     if (busy.isNotEmpty()) problems += "ports in use (a task's server is still running?): $busy"
 
@@ -179,7 +207,23 @@ private fun check(w: Wrangler, demo: Path): Boolean {
     return problems.isEmpty()
 }
 
+/** The demo repository's local branches other than main. */
+private fun localBranches(demo: Path): List<String> =
+    git(demo, "for-each-ref", "--format=%(refname:short)", "refs/heads").lines().map { it.trim() }.filter { it.isNotEmpty() && it != "main" }
+
+/** origin's branches other than main, as GitHub has them now; null if it can't be reached. */
+private fun remoteBranches(demo: Path): List<String>? {
+    val p = ProcessBuilder("git", "ls-remote", "--heads", "origin").directory(demo.toFile()).redirectErrorStream(true).start()
+    val out = p.inputStream.bufferedReader().readText()
+    if (p.waitFor() != 0) return null
+    return out.lines().mapNotNull { it.substringAfter("refs/heads/", "").ifEmpty { null } }.filter { it != "main" }
+}
+
+/** git's output; throws with that output if git fails. */
 private fun git(dir: Path, vararg args: String): String {
     val p = ProcessBuilder("git", *args).directory(dir.toFile()).redirectErrorStream(true).start()
-    return p.inputStream.bufferedReader().readText().also { p.waitFor() }
+    val out = p.inputStream.bufferedReader().readText()
+    val code = p.waitFor()
+    check(code == 0) { "git ${args.joinToString(" ")} failed (exit $code) in $dir:\n${out.trim().prependIndent("  ")}" }
+    return out
 }
