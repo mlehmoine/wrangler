@@ -145,7 +145,13 @@ class Wrangler(val robot: RemoteRobot) {
     fun openChat(ref: String) = run("later(function () { chatFiles().open(need(${jsString(ref)}), true) })")
 
     /** Runs a Wrangler action (for example `Wrangler.ShowChanges`) on task [ref], as its context menu would. */
-    fun taskAction(ref: String, actionId: String) = run(
+    fun taskAction(ref: String, actionId: String) {
+        // The task list's actions need it on screen; a hidden tool window may not have built it yet.
+        showToolWindow("Wrangler")
+        waitUntil("the Wrangler task list to show", 10.seconds) {
+            text("var tw = ToolWindowManager.getInstance(project).getToolWindow('Wrangler'); try { return tw.isVisible() && taskTree().isShowing() } catch (e) { return false }") == "true"
+        }
+        run(
         """
         var t = need(${jsString(ref)}), tree = taskTree(), row = -1
         for (var i = 0; i < tree.getRowCount(); i++) {
@@ -157,7 +163,8 @@ class Wrangler(val robot: RemoteRobot) {
         tree.scrollRowToVisible(row)
         action(${jsString(actionId)}, tree)
         """.trimIndent(),
-    )
+        )
+    }
 
     /**
      * Removes task [ref] through Remove Task, answering its dialogs: discards uncommitted work, deletes the branch,
@@ -488,7 +495,7 @@ class Wrangler(val robot: RemoteRobot) {
                 })(root)
                 return out
             }
-            function one(root, pred) { var r = all(root, pred); if (r.length == 0) throw 'component not found'; return r[0] }
+            function one(root, pred, what) { var r = all(root, pred); if (r.length == 0) throw (what || 'component') + ' not found'; return r[0] }
             function chatRoot(ref) {
                 var eds = FileEditorManager.getInstance(project).getEditors(chatFiles().file(need(ref)))
                 if (eds.length == 0) throw 'chat not open: ' + ref
@@ -525,7 +532,7 @@ class Wrangler(val robot: RemoteRobot) {
             function taskTree() {
                 return one(ToolWindowManager.getInstance(project).getToolWindow('Wrangler').getComponent(), function (c) {
                     return typeof c.getRowCount === 'function' && typeof c.getPathForRow === 'function'
-                })
+                }, "Wrangler's task list")
             }
             function action(id, component) {
                 later(function () { var am = ActionManager.getInstance(); am.tryToExecute(am.getAction(id), null, component, 'WranglerDemoRobot', true) })
