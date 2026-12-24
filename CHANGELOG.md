@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening a chat shows its newest messages: the transcript starts at the bottom, and stays there as history loads and messages stream in, unless scrolled up to read earlier messages (#26).
+
 ## [0.2.0]
 
 ### Added

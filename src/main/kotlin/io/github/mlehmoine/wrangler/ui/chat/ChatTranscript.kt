@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -100,13 +102,7 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
     // A sub-agent's tool calls are shown inside the Agent card that started it.
     val nested = Subagents.nest(state.items)
     val items = listOfNotNull(state.setup) + nested.items + terminalItems(state.terminal)
-    // Follow the stream while you're at the bottom; don't yank the view if you've scrolled up to read.
-    val lastSize = (items.lastOrNull() as? ChatItem.AssistantMsg)?.markdown?.length ?: 0
-    LaunchedEffect(items.size, lastSize) {
-        val info = listState.layoutInfo
-        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-        if (items.isNotEmpty() && lastVisible >= info.totalItemsCount - 2) listState.scrollToItem(items.lastIndex, Int.MAX_VALUE / 2)
-    }
+    LaunchedEffect(listState) { stickToBottom(listState) }
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(WranglerBundle.message("chatTranscript.empty"), color = JewelTheme.globalColors.text.info)
@@ -123,6 +119,34 @@ private fun Transcript(state: ChatState, onPermission: (String, String?) -> Unit
                 is ChatItem.PermissionCard -> PermissionCardItem(item, onPermission, onOpenPath)
                 is ChatItem.SystemNote -> Note(item)
             }
+        }
+    }
+}
+
+/**
+ * Opens a chat at its newest message and follows the stream while you're at the bottom; doesn't yank the view
+ * once you've scrolled up to read (#26).
+ *
+ * The first visible item (by key) and its offset only move when the list is scrolled; content growing below it
+ * (streamed text, history loading in, a taller card) or the view getting shorter leaves them put. So a moved
+ * position means a scroll, and whether it ended at the bottom decides whether to keep following; otherwise, more
+ * below while following means snap back down.
+ */
+private suspend fun stickToBottom(listState: LazyListState) {
+    var following = true
+    var lastPosition: Pair<Any?, Int>? = null
+    snapshotFlow {
+        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+        Triple(first?.key, listState.firstVisibleItemScrollOffset, listState.canScrollForward)
+    }.collect { (key, offset, canScrollForward) ->
+        val position = key to offset
+        // Nothing laid out yet (no items, or no size) isn't a position you scrolled from.
+        val scrolled = lastPosition?.first != null && key != null && position != lastPosition
+        lastPosition = position
+        if (scrolled) following = !canScrollForward
+        else if (following && canScrollForward) {
+            val last = listState.layoutInfo.totalItemsCount - 1
+            if (last >= 0) listState.scrollToItem(last, Int.MAX_VALUE / 2)
         }
     }
 }
