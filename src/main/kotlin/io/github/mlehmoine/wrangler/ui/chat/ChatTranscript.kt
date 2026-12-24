@@ -51,7 +51,6 @@ import io.github.mlehmoine.wrangler.agents.ToolStatus
 import kotlinx.coroutines.delay
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling
-import org.jetbrains.jewel.intui.markdown.bridge.create
 import org.jetbrains.jewel.intui.markdown.bridge.styling.create
 import org.jetbrains.jewel.intui.markdown.bridge.styling.extensions.github.tables.create
 import org.jetbrains.jewel.markdown.extensions.autolink.AutolinkProcessorExtension
@@ -61,7 +60,6 @@ import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableProcessorExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
 import org.jetbrains.jewel.markdown.processing.MarkdownProcessor
-import org.jetbrains.jewel.markdown.rendering.MarkdownBlockRenderer
 import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.ui.component.DefaultButton
@@ -82,8 +80,9 @@ fun ChatTranscript(
     // GitHub's tables, ~~strikethrough~~ and bare links, as agents write them; the plain bridge setup has none.
     val styling = remember(JewelTheme.instanceUuid) { MarkdownStyling.create() }
     val processor = remember { MarkdownProcessor(listOf(GitHubTableProcessorExtension, GitHubStrikethroughProcessorExtension(), AutolinkProcessorExtension)) }
+    // Jewel's rendering, changed so you can select links and copy code (#27).
     val renderer = remember(styling) {
-        MarkdownBlockRenderer.create(styling, listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension))
+        ChatBlockRenderer(styling, listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension))
     }
     ProvideMarkdownStyling(markdownStyling = styling, markdownProcessor = processor, markdownBlockRenderer = renderer) {
         Column(Modifier.fillMaxSize().background(JewelTheme.globalColors.panelBackground)) {
@@ -277,7 +276,7 @@ private fun PermissionCardItem(p: ChatItem.PermissionCard, onPermission: (String
     val border = if (pending) JewelTheme.globalColors.text.warning else JewelTheme.globalColors.borders.normal
     Column(Modifier.fillMaxWidth().border(if (pending) 2.dp else 1.dp, border, CardShape).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(if (pending) WranglerBundle.message("chatTranscript.permission.pending") else WranglerBundle.message("chatTranscript.permission.resolved"), color = JewelTheme.globalColors.text.info)
-        Text(p.title, fontWeight = FontWeight.Bold)
+        SelectionContainer { Text(p.title, fontWeight = FontWeight.Bold) }
         p.diffs.forEach { DiffView(it, onOpenPath) }
         if (p.diffs.isEmpty()) p.detail?.let { CodeBlock(it) }
         if (pending) {
@@ -365,12 +364,15 @@ private fun DiffLine(text: String, bg: Color) {
 
 @Composable
 private fun CodeBlock(text: String) {
-    Box(
-        Modifier.fillMaxWidth().heightIn(max = 300.dp)
-            .background(JewelTheme.globalColors.borders.normal.copy(alpha = 0.15f), CardShape)
-            .verticalScroll(rememberScrollState()).padding(6.dp)
-    ) {
-        SelectionContainer { Text(text.removePrefix("```console\n").removePrefix("```\n").removeSuffix("\n```"), style = JewelTheme.editorTextStyle) }
+    val code = text.removePrefix("```console\n").removePrefix("```\n").removeSuffix("\n```")
+    WithCopyButton(code, Modifier.fillMaxWidth()) { cursor ->
+        Box(
+            Modifier.fillMaxWidth().heightIn(max = 300.dp)
+                .background(JewelTheme.globalColors.borders.normal.copy(alpha = 0.15f), CardShape)
+                .verticalScroll(rememberScrollState()).padding(6.dp).then(cursor)
+        ) {
+            SelectionContainer { Text(code, style = JewelTheme.editorTextStyle) }
+        }
     }
 }
 
