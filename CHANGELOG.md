@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Code blocks in the chat, and tool output, have a **Copy** button that copies the whole block.
+
+### Fixed
+
+- You can select a link in the chat: a drag that starts on a link selects text, and a click still opens the link. Before, pressing on a link stopped the selection, so a URL couldn't be selected and copied. Code blocks show the text cursor rather than the arrow, and a permission's command can be selected (#27).
+
 ## [0.2.0]
 
 ### Added
